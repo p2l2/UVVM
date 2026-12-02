@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.13 |
+| Revision | 0.15 |
 | Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). |
 | Specification | `xy2_100_spec.md` rev 0.5 (approved 2026-12-01) |
 
@@ -230,7 +230,7 @@ Idle levels: in the controller role SENDCK is `'0'` at time 0; before the first 
 
 | Procedure | Timing |
 |-----------|--------|
-| `xy2_controller_transmit` | Starts at the next rising SENDCK edge; drives SYNC and the `num_axes` channels on each rising edge, bit 19 first; returns at the falling edge where the receiver samples the last bit, leaving SYNC and the channels at `'0'` from the next rising edge on. Two calls without delay are therefore back to back (REQ-013). Each wait for a rising SENDCK edge lasts at most `config.timeout`; if no edge comes, the BFM raises an alert with `timeout_severity` ("SENDCK not running") and returns without finishing the slot. A gap of N bit periods in a BFM testbench = `wait for N * clock_period` between two calls. Applies `config.error_injection` (4.11). |
+| `xy2_controller_transmit` | Starts at the next rising SENDCK edge; drives SYNC and the `num_axes` channels on each rising edge, bit 19 first; returns at the falling edge where the receiver samples the last bit; afterwards SYNC stays `'0'` and the channels keep the parity bit until the next transmit (the data lines carry no information outside a word, spec §5; the VVC drives `'0'` in gaps, 4.8). Two calls without delay are therefore back to back (REQ-013). Each wait for a rising SENDCK edge lasts at most `config.timeout`; if no edge comes, the BFM raises an alert with `timeout_severity` ("SENDCK not running") and returns without finishing the slot. A gap of N bit periods in a BFM testbench = `wait for N * clock_period` between two calls. Applies `config.error_injection` (4.11). |
 | `xy2_controller_transmit_and_receive_status` | As transmit; also samples the status lines on rising edges and returns the status of the same frame (status bit n is sampled with the SYNC level of forward bit n, spec §6). It returns half a bit period later than transmit, at the rising edge that samples status bit 0, which is also the next slot boundary. With `config.error_injection.sync_high_bit_periods` other than 19 it raises `TB_ERROR`, because that frame has no 20-bit status; framing errors are injected with transmit. |
 | `xy2_scan_head_receive` | Samples SYNC and the channels on falling edges. Returns the first word slot whose bit 19 is sampled after the call starts (REQ-029); a word that has already started is skipped. With `status_enabled` it drives `config.default_status` in the status frame of the received slot, from status bit 19 downward while the frame lasts: when SYNC falls early the rest is cut off, and in a too long frame the status lines are `'0'` after bit 0. Returns at the falling edge where P is sampled. |
 | `xy2_scan_head_expect` | Receives slots as above until one matches (type and value on all `num_axes` axes) or `max_receptions` slots have been received (0 = any number until the timeout); then a mismatch alert with `alert_level`, naming each differing axis with expected and received word. |
@@ -452,12 +452,13 @@ constant C_XY2_BFM_CONFIG_DEFAULT : t_xy2_bfm_config; -- values in 4.9
 
 function init_xy2_if_signals(constant dummy : t_void) return t_xy2_if;  -- all fields 'Z'
 
--- Words. Position and command values shorter than the field are zero-extended; longer ones raise TB_ERROR.
+-- Words. Position and command values shorter than the field are zero-extended; longer ones raise TB_ERROR. Impure, because they raise
+-- alerts.
 -- xy2_command: use named association (code =>, param =>) to avoid swapping the two bytes.
-function xy2_position_16(constant value : std_ulogic_vector) return t_xy2_word;
-function xy2_position_18(constant value : std_ulogic_vector) return t_xy2_word;
-function xy2_command(constant code : std_ulogic_vector; constant param : std_ulogic_vector) return t_xy2_word;
-function xy2_raw(constant bits : std_ulogic_vector) return t_xy2_word;                -- exactly 20 bits, bit 19 first
+impure function xy2_position_16(constant value : std_ulogic_vector) return t_xy2_word;
+impure function xy2_position_18(constant value : std_ulogic_vector) return t_xy2_word;
+impure function xy2_command(constant code : std_ulogic_vector; constant param : std_ulogic_vector) return t_xy2_word;
+impure function xy2_raw(constant bits : std_ulogic_vector) return t_xy2_word;                -- exactly 20 bits, bit 19 first
 function xy2_axis_words(constant x : t_xy2_word; constant y : t_xy2_word;
                         constant z : t_xy2_word := C_XY2_NO_WORD) return t_xy2_axis_words;
 function to_string(constant word : t_xy2_word) return string;
@@ -970,6 +971,8 @@ None.
 | D-55 | `parent_msg_id_panel` in `t_vvc_config`? | Left out; kept in the command record and the method parameter | The framework never reads the config field (F-018); generator and `p2l2_vip_mdio` omit it | User, 2026-12-02 (Stage 5.1, S-5) |
 | D-56 | Keep the deprecated `cmd_queue_*`/`result_queue_*` config fields? | Kept, with the generator's "DEPRECATED" comments | The framework does not read them (F-019), but every official VIP has them; keeping them avoids a convention deviation | User, 2026-12-02 (Stage 5.1, S-10) |
 | D-57 | How do the two processes of `xy2_bfm_tb` synchronize? | `await_barrier`, one barrier per step | The pattern `p2l2_vip_mdio/tb/maintenance_tb/mdio_bfm_tb.vhd` actually uses (F-020) | User, 2026-12-02 (Q-17) |
+| D-58 | Word constructors pure or impure? | `impure function` | They raise TB_ERROR through UVVM's alert handling (shared variables), which a pure function may not call; UVVM declares `normalize_and_check` impure for the same reason. Callers see no difference | User, 2026-12-02 (increment 1) |
+| D-59 | What does a BFM transmit leave on the channels after its slot? | The parity bit, until the next transmit; SYNC `'0'` | Driving `'0'` at the next rising edge needed a scheduled assignment timed from the config (wrong when the testbench clock differs) and a cancel by re-driving the resolved line value for back-to-back calls; the lines carry no information outside a word | User, 2026-12-02 (increment 1 review) |
 
 ## 12. Change history
 
@@ -988,3 +991,5 @@ None.
 | 0.11 | 2026-12-02 | Increment 5 split into 5a/5b (8, 7.4; D-52); `adaptations_pkg` block in Stage 5.1 (8; D-53) | User, 2026-12-02 (Phase 5 start) |
 | 0.12 | 2026-12-02 | Config record after the skeleton comparison: `inter_bfm_delay` kept as not applicable, `parent_msg_id_panel` left out, queue fields kept as deprecated (4.1; D-54…D-56) | User, 2026-12-02 (Stage 5.1) |
 | 0.13 | 2026-12-02 | BFM testbench synchronization with `await_barrier` (7.2; D-57) | User, 2026-12-02 (Q-17) |
+| 0.14 | 2026-12-02 | Word constructors declared `impure` (5.1; D-58) | User, 2026-12-02 |
+| 0.15 | 2026-12-02 | BFM transmit leaves the parity bit on the channels after its slot (4.7; D-59) | User, 2026-12-02 |

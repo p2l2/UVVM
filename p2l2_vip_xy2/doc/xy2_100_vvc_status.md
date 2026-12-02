@@ -6,8 +6,8 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 
 | Field | Value |
 |-------|-------|
-| Phase | Phase 5 – Implementation and verification: Stage 5.2 – First testbench and regression script |
-| Next step | Stage 5.2 – First testbench and regression script: Q-17 answered (D-57, design rev 0.13); **waiting for explicit approval of Stage 5.2** to start Stage 5.3 – Increment 1: BFM transfer |
+| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 1: BFM transfer |
+| Next step | Stage 5.3 – Increment 1: BFM transfer: helpers simplified on user request (one edge wait, encode parity once), NVC PASS; **waiting for approval of increment 1** to start Increment 2: BFM expect and error injection |
 | Commit policy | The user commits all files; Claude never commits (stated 2026-12-01) |
 | Special request | Keep skill-improvement notes for a retrospective in memory `xy2-100-skill-retro.md` throughout the run |
 
@@ -43,11 +43,12 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | Artifact | Path | Revision / status |
 |----------|------|-------------------|
 | Protocol spec | `xy2_100_spec.md` | 0.5, APPROVED 2026-12-01 (sources S1–S6, no open assumptions) |
-| Design | `xy2_100_vvc_design.md` | 0.13, Phases 2–4 APPROVED; increment split, config corrections and Q-17 approved (REQ-001…033, D-1…D-57, 30 test cases, 9 increments); no open questions |
-| Findings log | `xy2_100_vvc_findings.md` | F-001…F-020 |
-| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.3, sections 1 Skeleton, 2 First testbench (NVC regression PASS, 2 temporary test cases) |
+| Design | `xy2_100_vvc_design.md` | 0.15, Phases 2–4 APPROVED; increment split, config corrections, Q-17, D-58 and D-59 approved (REQ-001…033, D-1…D-59, 30 test cases, 9 increments); no open questions |
+| Findings log | `xy2_100_vvc_findings.md` | F-001…F-024 |
+| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.4, sections 1 Skeleton, 2 First testbench, 3 Increments (increment 1: NVC PASS, 6 test cases) |
 | Skeleton evidence | `evidence/stage5_1_generator/` | untouched generator output, answers, NVC compile log (PASS) |
 | Stage 5.2 evidence | `evidence/stage5_2/` | NVC regression log, tested state (HEAD `60db1397` + uncommitted files) |
+| Increment 1 evidence | `evidence/increment_1/` | NVC regression log, tested state, one mutation log |
 
 ## Approvals
 
@@ -58,7 +59,7 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | 2 – VVC features | APPROVED 2026-12-01 (design rev 0.5, 29 features) |
 | 3 – VVC architecture | APPROVED 2026-12-02 (design rev 0.8, incl. feature changes U-12, REQ-011/015/017/019/027, new REQ-033) |
 | 4 – Testbench architecture | APPROVED 2026-12-02 (design rev 0.10; Q-16 a) |
-| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56) |
+| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57) |
 
 ## Open items
 

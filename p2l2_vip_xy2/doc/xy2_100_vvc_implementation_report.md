@@ -2,9 +2,9 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.3 |
-| State | Stage 5.2 – First testbench and regression script: regression runs on NVC (2 temporary test cases PASS) |
-| Design | `xy2_100_vvc_design.md` rev 0.12 |
+| Revision | 0.4 |
+| State | Stage 5.3 – Increment 1: BFM transfer implemented; NVC regression PASS (6 test cases) |
+| Design | `xy2_100_vvc_design.md` rev 0.15 |
 | Base | `p2l2_vip_xy2` @ `60db1397` |
 
 ## 1. Skeleton
@@ -75,7 +75,7 @@ S-1 … S-3, S-6 … S-9, S-11, S-12 follow approved design sections. S-4, S-5 a
 | `tb/maintenance_tb/xy2_vvc_tb.vhd` | Test sequencer with `GC_TESTCASE` dispatch; temporary test case `harness_startup` (all seven VVCs start, no line driven) |
 | `tb/maintenance_tb/xy2_bfm_tb.vhd` | BFM testbench frame with `GC_TESTCASE` dispatch; temporary test case `interface_init` (`init_xy2_if_signals` releases every line) |
 
-The two temporary test cases are not in the test plan. They make the flow run before any behavior exists and are replaced by the planned test cases of increment 1 (`xy2_bfm_tb`) and increment 5a (`xy2_vvc_tb`, where SENDCK starts driving).
+The two temporary test cases are not in the test plan. They make the flow run before any behavior exists. `interface_init` was replaced by the increment 1 test cases; `harness_startup` is replaced in increment 5a, where SENDCK starts driving.
 
 `test.py` against `bitvis_vip_gpio`:
 
@@ -111,4 +111,46 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |-----|--------|----------|
 | `python3 ../script/maintenance_script/test.py -s nvc` from `p2l2_vip_xy2/sim` (NVC 1.23.1, HDLRegression 1.6.0) | **PASS**: 2 of 2 (`xy2_bfm_tb.func.interface_init`, `xy2_vvc_tb.func.harness_startup`); all four libraries compiled | `evidence/stage5_2/regression_nvc.log`, tested state `evidence/stage5_2/tested_state.txt` |
 | GHDL, Questa | NOT RUN (Stage 5.4) | — |
+
+## 3. Increments
+
+### 3.1 Feature status
+
+| Feature | Implemented | Verified (NVC) | Test cases |
+|---------|-------------|----------------|------------|
+| REQ-001 Axes (2/3, unused axes) | increment 1 (BFM) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
+| REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
+| REQ-012 Controller transmit | increment 1 (stopped-clock alert implemented, tested in increment 4) | yes, except the stopped clock | `transmit_and_receive_word_types`, `back_to_back_transmits` |
+| REQ-013 Back to back (BFM part) | increment 1 | yes | `back_to_back_transmits` |
+| REQ-020 Scan-head receive | increment 1 (timeout and terminate implemented, tested in increment 2) | yes, except timeout | all increment 1 test cases |
+| REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
+| REQ-033 Raw words | increment 1 | yes | `transmit_raw_words` |
+
+### 3.2 Increment 1 – BFM transfer
+
+**Source** (`src/xy2_bfm_pkg.vhd`): word constructors `xy2_position_16`, `xy2_position_18`, `xy2_command`, `xy2_raw`, `xy2_axis_words`; three `to_string`; `xy2_controller_transmit`; `xy2_scan_head_receive`. Private helpers in the body: `encode` (parity computed once), `decode`, `make_word`, `words_are_valid`, `drive_channel`/`channel_value` (record fields by axis), `deadline_after` and one `wait_for_sendck_edge` (rising or falling edge until a deadline), `receive_slot` (shared later with expect; only its search for bit 19 reacts to `terminate_loop`).
+
+UVVM utilities considered and not used: `normalize_and_check` (a too long value would raise up to two TB_ERRORs with generic names instead of one naming the constructor); the `wait_num_rising_edge` family (no timeout, no terminate); `is_x` (does not flag `'H'`/`'L'`, which design 4.6 treats as not `'0'`/`'1'`). `check_clock_period_margin` is planned for the period check (increment 4).
+
+Implementation choices:
+- After a slot the transmit leaves SYNC `'0'` and the parity bit on the channels until the next transmit (D-59).
+- The receive recognizes bit 19 as the first sample with SYNC high whose rising edge is less than `config.clock_period` old, i.e. SYNC rose after the previous sample. A receive started inside a word therefore skips it.
+- A word with a bit other than `'0'`/`'1'` is returned as `RAW` already; the word-error alert for it follows in increment 4.
+
+Design change: the constructors are `impure function` (D-58, design 5.1 rev 0.14).
+
+**Testbench** (`tb/maintenance_tb/xy2_bfm_tb.vhd`): `p_controller` and `p_scan_head` synchronized with `await_barrier` (D-57); `p_controller` drives SYNC and the channels to `'0'` before its first slot (the BFM only drives them during a transmit, and `init_xy2_if_signals` leaves them `'Z'`); `p_sendck`; `p_recorder` stores per frame the rising SYNC time, SYNC-high and gap bits and the raw channel bits. Line patterns of every test word are written out by hand (type bits, data, parity).
+
+| Test case | Result (NVC) |
+|-----------|--------------|
+| `transmit_and_receive_word_types` | PASS |
+| `back_to_back_transmits` | PASS |
+| `transmit_raw_words` | PASS |
+| `receive_started_mid_word` | PASS |
+| `invalid_word_arguments` | PASS (8 expected TB_ERRORs, each checked right after its call) |
+| `xy2_vvc_tb.harness_startup` (temporary) | PASS |
+
+Mutation (scratch copy): 18-bit positions sent with even instead of odd parity → 3 of 5 BFM test cases fail (`evidence/increment_1/mutation_parity_18_even.log`). The full mutation set runs in Stage 5.4.
+
+Evidence: `evidence/increment_1/regression_nvc.log`, `evidence/increment_1/tested_state.txt`. Findings during the increment: F-021, F-022 (both known pitfalls); F-023, F-024: Questa 2025.3 crashed on a nested function in `to_string`, found by the user in a GUI run; the helper is now a private package-body function.
 
