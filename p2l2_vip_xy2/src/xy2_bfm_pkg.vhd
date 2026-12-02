@@ -254,6 +254,16 @@ package xy2_bfm_pkg is
   -- axes in use, in the frame of the received slot: status bit n on the falling edge where forward bit n is sampled.
   -- When SYNC falls early the rest of the status word is cut off; in a too long frame the lines are '0' after bit 0.
   -- The lines keep the last driven bit until the next status frame.
+  -- While it runs, it also checks the lines, each with its own severity in config (NO_ALERT switches a check off):
+  -- - clock period: a rising-to-rising SENDCK time shorter than clock_period - clock_period_margin, or no rising edge
+  --   within clock_period + clock_period_margin after the last one (or after the call): a stopped clock or a too long
+  --   period, reported when the limit has passed, once per stop;
+  -- - setup/hold: SYNC or a channel in use changing less than setup_time before or less than hold_time after a
+  --   falling SENDCK edge (the hold window of the edge where the call returns is not checked);
+  -- - gap: SYNC low for more than clock_period + clock_period_margin before a word, after SYNC was high (also when
+  --   SYNC fell before the call);
+  -- - a channel bit other than '0'/'1' gives a RAW word with config.word_error_severity; SYNC other than '0'/'1' in a
+  --   frame is a framing error. Status bits are returned as sampled, without an alert.
   procedure xy2_scan_head_receive(
     variable words          : out   t_xy2_received_axis_words;
     constant msg            : in    string;
@@ -642,10 +652,211 @@ package body xy2_bfm_pkg is
     return C_ENTRIES(C_ENTRIES'low + 2 to C_ENTRIES'high); -- without the leading ", "
   end function mismatch_text;
 
+  -- What the scan-head checks remember between SENDCK edges
+  type t_line_checks is record
+    last_rise       : time;    -- last rising SENDCK edge, or the call if SENDCK was not high then
+    last_rise_known : boolean; -- last_rise is an edge, so the next period can be measured
+    clock_stopped   : boolean; -- the clock-stop alert was raised; cleared by the next rising edge
+    last_fall       : time;    -- last falling SENDCK edge, whose hold window is checked at last_fall + hold_time
+    hold_pending    : boolean;
+    setup_violated  : boolean; -- the setup check at last_fall failed; the hold check of that edge is skipped
+    sync_fall       : time;    -- last falling SYNC transition after a frame
+    after_frame     : boolean; -- SYNC was high before sync_fall
+  end record;
+
+  -- Time since SYNC or a channel of an axis in use last changed; time'high if none ever changed
+  function time_since_line_change(
+    signal   xy2_if   : in t_xy2_if;
+    constant num_axes : in natural
+  ) return time is
+    variable v_since : time := xy2_if.sync'last_event;
+  begin
+    if is_active(AXIS_X, num_axes) then
+      v_since := minimum(v_since, xy2_if.channel_x'last_event);
+    end if;
+    if is_active(AXIS_Y, num_axes) then
+      v_since := minimum(v_since, xy2_if.channel_y'last_event);
+    end if;
+    if is_active(AXIS_Z, num_axes) then
+      v_since := minimum(v_since, xy2_if.channel_z'last_event);
+    end if;
+    return v_since;
+  end function time_since_line_change;
+
+  -- Remembers a falling SYNC transition that ended a frame, for the gap check
+  procedure track_sync_fall(
+    variable checks : inout t_line_checks;
+    signal   xy2_if : in    t_xy2_if
+  ) is
+  begin
+    if to_x01(xy2_if.sync) = '0' and to_x01(xy2_if.sync'last_value) = '1' and xy2_if.sync'last_event <= now then
+      checks.sync_fall   := now - xy2_if.sync'last_event;
+      checks.after_frame := true;
+    end if;
+  end procedure track_sync_fall;
+
+  -- The state at the call, from the signal attributes: the last SENDCK edge before the call counts
+  procedure init_line_checks(
+    variable checks : out t_line_checks;
+    signal   xy2_if : in  t_xy2_if;
+    constant config : in  t_xy2_bfm_config
+  ) is
+    variable v_checks : t_line_checks := (last_rise => now, last_rise_known => false, clock_stopped => false,
+                                          last_fall => now, hold_pending => false, setup_violated => false,
+                                          sync_fall => now, after_frame => false);
+  begin
+    -- only real edges: at time 0 SENDCK may go from 'U' or 'Z' to '0'
+    if xy2_if.sendck'last_event <= now and to_x01(xy2_if.sendck'last_value) /= to_x01(xy2_if.sendck) and
+       to_x01(xy2_if.sendck'last_value) /= 'X' then
+      if to_x01(xy2_if.sendck) = '1' then
+        v_checks.last_rise       := now - xy2_if.sendck'last_event;
+        v_checks.last_rise_known := true;
+      elsif to_x01(xy2_if.sendck) = '0' then
+        v_checks.last_fall    := now - xy2_if.sendck'last_event;
+        v_checks.hold_pending := config.hold_time > 0 ns;
+      end if;
+    end if;
+    checks := v_checks;
+  end procedure init_line_checks;
+
+  -- Hold check of the last falling edge, once its hold window has passed, or at the next falling edge (at_next_fall)
+  -- if the window is longer than the clock period
+  procedure check_hold(
+    variable checks       : inout t_line_checks;
+    signal   xy2_if       : in    t_xy2_if;
+    constant at_next_fall : in    boolean;
+    constant proc_call : in    string;
+    constant msg       : in    string;
+    constant scope     : in    string;
+    constant config    : in    t_xy2_bfm_config
+  ) is
+    constant C_SINCE  : time := time_since_line_change(xy2_if, config.num_axes);
+    variable v_change : time;
+  begin
+    if not checks.hold_pending or (now < checks.last_fall + config.hold_time and not at_next_fall) then
+      return;
+    end if;
+    checks.hold_pending := false;
+    if C_SINCE > now or checks.setup_violated then
+      return;
+    end if;
+    -- a change at the time of the next falling edge belongs to its setup check
+    v_change := now - C_SINCE;
+    if v_change >= checks.last_fall and v_change < checks.last_fall + config.hold_time and v_change < now then
+      alert(config.setup_hold_severity, proc_call & "=> Hold time violation: SYNC or a channel changed " &
+            to_string(v_change - checks.last_fall, ns) & " after the falling SENDCK edge, hold_time is " &
+            to_string(config.hold_time, ns) & "." & add_msg_delimiter(msg), scope);
+    end if;
+  end procedure check_hold;
+
+  -- Setup check at a falling edge; then the hold window of this edge starts
+  procedure check_setup(
+    variable checks    : inout t_line_checks;
+    signal   xy2_if    : in    t_xy2_if;
+    constant proc_call : in    string;
+    constant msg       : in    string;
+    constant scope     : in    string;
+    constant config    : in    t_xy2_bfm_config
+  ) is
+    constant C_SINCE : time := time_since_line_change(xy2_if, config.num_axes);
+  begin
+    checks.setup_violated := C_SINCE < config.setup_time;
+    if checks.setup_violated then
+      alert(config.setup_hold_severity, proc_call & "=> Setup time violation: SYNC or a channel changed " &
+            to_string(C_SINCE, ns) & " before the falling SENDCK edge, setup_time is " & to_string(config.setup_time, ns) &
+            "." & add_msg_delimiter(msg), scope);
+    end if;
+    checks.last_fall    := now;
+    checks.hold_pending := config.hold_time > 0 ns;
+  end procedure check_setup;
+
+  -- Period check at a rising edge. A too long period has been reported by check_clock_stop when its limit passed, so
+  -- only the lower limit is checked here.
+  procedure check_period(
+    variable checks    : inout t_line_checks;
+    constant proc_call : in    string;
+    constant msg       : in    string;
+    constant scope     : in    string;
+    constant config    : in    t_xy2_bfm_config
+  ) is
+    constant C_PERIOD : time := now - checks.last_rise;
+  begin
+    if checks.last_rise_known and C_PERIOD < config.clock_period - config.clock_period_margin then
+      alert(config.clock_period_severity, proc_call & "=> SENDCK period too short: " & to_string(C_PERIOD, ns) & ", expected " &
+            to_string(config.clock_period, ns) & " +/- " & to_string(config.clock_period_margin, ns) & "." &
+            add_msg_delimiter(msg), scope);
+    end if;
+    checks.last_rise       := now;
+    checks.last_rise_known := true;
+    checks.clock_stopped   := false;
+  end procedure check_period;
+
+  -- The latest time for the next rising edge; later than that the clock has stopped
+  function clock_stop_limit(
+    constant checks : t_line_checks;
+    constant config : t_xy2_bfm_config
+  ) return time is
+  begin
+    return checks.last_rise + config.clock_period + config.clock_period_margin;
+  end function clock_stop_limit;
+
+  -- Clock-stop alert once no rising edge came by the limit; once per stop
+  procedure check_clock_stop(
+    variable checks    : inout t_line_checks;
+    constant proc_call : in    string;
+    constant msg       : in    string;
+    constant scope     : in    string;
+    constant config    : in    t_xy2_bfm_config
+  ) is
+  begin
+    if not checks.clock_stopped and now > clock_stop_limit(checks, config) then
+      alert(config.clock_period_severity, proc_call & "=> SENDCK stopped or period too long: no rising edge within " &
+            to_string(config.clock_period + config.clock_period_margin, ns) & " (clock_period " &
+            to_string(config.clock_period, ns) & " + clock_period_margin)." & add_msg_delimiter(msg), scope);
+      checks.clock_stopped := true;
+    end if;
+  end procedure check_clock_stop;
+
+  -- The next time a check is due without a SENDCK edge: the deadline, the end of a hold window, or just after the
+  -- clock-stop limit (one resolution step later, so that a rising edge exactly at the limit is seen first)
+  function next_check_time(
+    constant checks   : t_line_checks;
+    constant deadline : time;
+    constant config   : t_xy2_bfm_config
+  ) return time is
+    variable v_time : time := deadline;
+  begin
+    if checks.hold_pending then
+      v_time := minimum(v_time, checks.last_fall + config.hold_time);
+    end if;
+    if not checks.clock_stopped then
+      v_time := minimum(v_time, clock_stop_limit(checks, config) + std.env.resolution_limit);
+    end if;
+    return v_time;
+  end function next_check_time;
+
+  -- Gap check at bit 19: SYNC low for more than one bit period since the frame before
+  procedure check_gap(
+    constant checks    : in t_line_checks;
+    signal   xy2_if    : in t_xy2_if;
+    constant proc_call : in string;
+    constant msg       : in string;
+    constant scope     : in string;
+    constant config    : in t_xy2_bfm_config
+  ) is
+    constant C_SYNC_LOW : time := now - xy2_if.sync'last_event - checks.sync_fall;
+  begin
+    if checks.after_frame and C_SYNC_LOW > config.clock_period + config.clock_period_margin then
+      alert(config.gap_severity, proc_call & "=> Gap before this word: SYNC low for " & to_string(C_SYNC_LOW, ns) &
+            ", back to back is one bit period (" & to_string(config.clock_period, ns) & ")." & add_msg_delimiter(msg), scope);
+    end if;
+  end procedure check_gap;
+
   -- One word slot from the first bit 19 sampled after the call, until the deadline. A rising SYNC since the previous
   -- sample marks bit 19: SYNC changes on the rising edge, so at the sampling edge it has been high for less than a
-  -- bit period. The frame ends at the first sample with SYNC low. Raises the word-error and framing alerts. With
-  -- config.status_enabled, drives config.default_status on the status lines of the axes in use, one bit per sample.
+  -- bit period. The frame ends at the first sample with SYNC low. Raises the word-error and framing alerts, and while
+  -- it runs the clock period, clock-stop, setup/hold and gap alerts. With config.status_enabled, drives
+  -- config.default_status on the status lines of the axes in use, one bit per sample.
   procedure receive_slot(
     variable words          : out   t_xy2_received_axis_words;
     variable outcome        : out   t_receive_outcome;
@@ -657,53 +868,72 @@ package body xy2_bfm_pkg is
     constant scope          : in    string;
     constant config         : in    t_xy2_bfm_config
   ) is
-    variable v_found       : boolean;
+    variable v_checks      : t_line_checks;
+    variable v_in_frame    : boolean           := false;
+    variable v_sync_valid  : boolean           := true; -- SYNC sampled only as '0'/'1' in the frame
     variable v_bits        : t_line_bits_array := (others => (others => 'U'));
     variable v_num_samples : natural           := 0;
     variable v_sync_high   : natural           := 0;
     variable v_word        : t_xy2_received_word;
   begin
     words := (others => C_NO_RECEIVED_WORD);
-    -- Bit 19 of the next word; terminate_loop ends only this wait
+    init_line_checks(v_checks, xy2_if, config);
+    -- Each SENDCK edge until the frame has ended. terminate_loop ends only the wait for bit 19; a started frame is
+    -- always completed.
     loop
-      wait until falling_edge(xy2_if.sendck) or terminate_loop = '1' for deadline - now;
-      if terminate_loop = '1' then
-        outcome := TERMINATED;
-        return;
-      elsif not falling_edge(xy2_if.sendck) then
-        outcome := TIMED_OUT;
-        return;
-      end if;
-      exit when to_x01(xy2_if.sync) = '1' and xy2_if.sync'last_event < config.clock_period;
-    end loop;
-    -- The frame, from bit 19 to the first sample with SYNC low. A started frame is always completed. Status bit n is
-    -- driven at the sample of forward bit n, so the controller samples it on the next rising edge.
-    loop
-      if v_num_samples < C_XY2_WORD_LENGTH then
-        for axis in t_xy2_axis loop
-          v_bits(axis)(C_FIRST_BIT - v_num_samples) := channel_value(xy2_if, axis);
-        end loop;
-      end if;
-      if config.status_enabled then
-        for axis in t_xy2_axis loop
-          if is_active(axis, config.num_axes) then
-            drive_status(xy2_if, axis, status_bit(config.default_status(axis), v_num_samples));
+      wait until rising_edge(xy2_if.sendck) or falling_edge(xy2_if.sendck) or terminate_loop = '1'
+        for next_check_time(v_checks, deadline, config) - now;
+      track_sync_fall(v_checks, xy2_if);
+      if rising_edge(xy2_if.sendck) then
+        check_hold(v_checks, xy2_if, false, proc_call, msg, scope, config);
+        check_period(v_checks, proc_call, msg, scope, config);
+      elsif falling_edge(xy2_if.sendck) then
+        check_hold(v_checks, xy2_if, true, proc_call, msg, scope, config);
+        check_setup(v_checks, xy2_if, proc_call, msg, scope, config);
+        if not v_in_frame and to_x01(xy2_if.sync) = '1' and xy2_if.sync'last_event < config.clock_period then
+          check_gap(v_checks, xy2_if, proc_call, msg, scope, config);
+          v_in_frame := true;
+        end if;
+        -- Status bit n is driven at the sample of forward bit n, so the controller samples it on the next rising edge
+        if v_in_frame then
+          if v_num_samples < C_XY2_WORD_LENGTH then
+            for axis in t_xy2_axis loop
+              v_bits(axis)(C_FIRST_BIT - v_num_samples) := channel_value(xy2_if, axis);
+            end loop;
           end if;
-        end loop;
-      end if;
-      v_num_samples := v_num_samples + 1;
-      exit when to_x01(xy2_if.sync) /= '1';
-      v_sync_high := v_sync_high + 1;
-      wait_for_sendck_edge('0', xy2_if, deadline, v_found);
-      if not v_found then
-        outcome := TIMED_OUT;
-        return;
+          if config.status_enabled then
+            for axis in t_xy2_axis loop
+              if is_active(axis, config.num_axes) then
+                drive_status(xy2_if, axis, status_bit(config.default_status(axis), v_num_samples));
+              end if;
+            end loop;
+          end if;
+          v_num_samples := v_num_samples + 1;
+          v_sync_valid  := v_sync_valid and is_binary((0 => xy2_if.sync));
+          exit when to_x01(xy2_if.sync) /= '1';
+          v_sync_high := v_sync_high + 1;
+        end if;
+      else
+        check_hold(v_checks, xy2_if, false, proc_call, msg, scope, config);
+        check_clock_stop(v_checks, proc_call, msg, scope, config);
+        if terminate_loop = '1' and not v_in_frame then
+          outcome := TERMINATED;
+          return;
+        elsif now >= deadline then
+          outcome := TIMED_OUT;
+          return;
+        end if;
       end if;
     end loop;
     outcome := RECEIVED;
-    if v_sync_high /= C_XY2_SYNC_HIGH_BIT_PERIODS then
-      alert(config.framing_error_severity, proc_call & "=> Framing error: SYNC high for " & to_string(v_sync_high) &
-            " bit periods, expected " & to_string(C_XY2_SYNC_HIGH_BIT_PERIODS) & "." & add_msg_delimiter(msg), scope);
+    if v_sync_high /= C_XY2_SYNC_HIGH_BIT_PERIODS or not v_sync_valid then
+      if v_sync_valid then
+        alert(config.framing_error_severity, proc_call & "=> Framing error: SYNC high for " & to_string(v_sync_high) &
+              " bit periods, expected " & to_string(C_XY2_SYNC_HIGH_BIT_PERIODS) & "." & add_msg_delimiter(msg), scope);
+      else
+        alert(config.framing_error_severity, proc_call & "=> Framing error: SYNC sampled as '" & to_string(xy2_if.sync) &
+              "' after " & to_string(v_sync_high) & " bit periods high." & add_msg_delimiter(msg), scope);
+      end if;
       for axis in t_xy2_axis loop
         if is_active(axis, config.num_axes) then
           words(axis) := (word => (word_type => RAW, value => v_bits(axis)), line_bits => v_bits(axis), parity_error => false);
@@ -719,6 +949,9 @@ package body xy2_bfm_pkg is
           alert(config.word_error_severity, proc_call & "=> Parity error on axis " & axis_name(axis) & ": " &
                 to_string(v_word.word) & ", line bits " & to_string(v_word.line_bits, BIN, AS_IS, INCL_RADIX) & "." &
                 add_msg_delimiter(msg), scope);
+        elsif not is_binary(v_word.line_bits) then
+          alert(config.word_error_severity, proc_call & "=> Invalid line level on axis " & axis_name(axis) & ": line bits " &
+                to_string(v_word.line_bits, BIN, AS_IS, INCL_RADIX) & "." & add_msg_delimiter(msg), scope);
         elsif v_word.word.word_type = RAW then
           alert(config.word_error_severity, proc_call & "=> Undefined word on axis " & axis_name(axis) & ": line bits " &
                 to_string(v_word.line_bits, BIN, AS_IS, INCL_RADIX) & "." & add_msg_delimiter(msg), scope);

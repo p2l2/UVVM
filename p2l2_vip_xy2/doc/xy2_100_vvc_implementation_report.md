@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.6 |
-| State | Stage 5.3 – Increment 3: BFM status implemented; NVC regression PASS (13 test cases) |
-| Design | `xy2_100_vvc_design.md` rev 0.17 |
-| Base | `p2l2_vip_xy2` @ `02d10567` (increments 1–2 committed) |
+| Revision | 0.7 |
+| State | Stage 5.3 – Increment 4: BFM timing checks implemented; NVC regression PASS (18 test cases) |
+| Design | `xy2_100_vvc_design.md` rev 0.19 |
+| Base | `p2l2_vip_xy2` @ `36acbe82` (increments 1–3 committed) |
 
 ## 1. Skeleton
 
@@ -120,20 +120,24 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
-| REQ-012 Controller transmit | increment 1 (stopped-clock alert implemented, tested in increment 4) | yes, except the stopped clock | `transmit_and_receive_word_types`, `back_to_back_transmits` |
+| REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
 | REQ-013 Back to back (BFM part) | increment 1 | yes | `back_to_back_transmits` |
 | REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
 | REQ-015 Parity error injection | increment 2 (BFM) | yes | `parity_error_injection` |
 | REQ-016 Type-bit error injection | increment 2 (BFM) | yes | `type_bits_error_injection` |
 | REQ-017 SYNC-length error injection | increment 2 (BFM) | yes | `sync_length_error_injection` |
 | REQ-021 Expect | increment 2 | yes | `expect_match_and_mismatch` |
-| REQ-022 Word-error alert | increment 2 (`'X'`/`'Z'` samples: increment 4) | yes, except `'X'`/`'Z'` | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words` |
-| REQ-025 Framing alert | increment 2 (SYNC `'X'`: increment 4) | yes, except SYNC `'X'` | `sync_length_error_injection` |
+| REQ-022 Word-error alert | increments 2 and 4 (`'X'`/`'Z'` samples) | yes | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words`, `invalid_line_levels` |
+| REQ-025 Framing alert | increments 2 and 4 (SYNC `'X'`) | yes | `sync_length_error_injection`, `invalid_line_levels` |
 | REQ-028 Receive timeout | increment 2 | yes | `receive_timeout`, `expect_match_and_mismatch` |
 | REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
 | REQ-033 Raw words | increment 1 | yes | `transmit_raw_words` |
 | REQ-004 Clock rates | increment 3 (BFM) | yes | `clock_rates` |
+| REQ-024 Clock period check | increment 4 | yes | `clock_period_check` |
+| REQ-026 Setup/hold check | increment 4 | yes | `setup_hold_check` |
+| REQ-027 Clock-stop check | increment 4 | yes | `clock_period_check` |
+| REQ-032 Gap check (BFM) | increment 4 | yes | `gap_check` |
 | REQ-007 Status enable | increment 3 (BFM) | yes | `status_transfer` |
 | REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`) | yes | `status_transfer`, `clock_rates` |
 | REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect; the one-frame status command is VVC, increment 7) | yes | `status_transfer`, `clock_rates` |
@@ -219,3 +223,40 @@ Mutations (scratch copies, `evidence/increment_3/mutate.py`, run by `evidence/in
 | `default_status` not checked | `status_transfer` |
 
 Findings during the increment: F-026 (testbench read a frame before the recorder had stored it).
+
+### 3.5 Increment 4 – BFM timing checks
+
+**Source** (`src/xy2_bfm_pkg.vhd`):
+- `receive_slot` is now one loop over SENDCK edges and timed wakes, instead of waiting for falling edges only. The checks run while a receive or expect runs, in package-level helpers (no nested subprograms, F-024): `init_line_checks` (state at the call from the signal attributes; only real edges count, not `'Z'` → `'0'` at time 0), `check_period`, `check_clock_stop`, `check_setup`, `check_hold`, `track_sync_fall`, `check_gap`, `next_check_time`, `time_since_line_change`.
+- Period: a period shorter than `clock_period - clock_period_margin` is checked at the rising edge; a too long period and a stopped clock give one alert when `clock_period + clock_period_margin` has passed, one resolution step after the limit (`std.env.resolution_limit`) so that an edge exactly at the limit is seen first (D-65).
+- Setup at each falling edge from `'last_event` of SYNC and the channels in use; hold at `falling edge + hold_time` (or at the next falling edge), at most one of the two per edge.
+- Gap: the falling SYNC transition is tracked at every wake, so a fall before the call counts; threshold `clock_period + clock_period_margin`.
+- `'X'`/`'Z'`: a channel bit gives "Invalid line level" (word-error severity); SYNC other than `'0'`/`'1'` in a frame is a framing error.
+- The declaration comment of `xy2_scan_head_receive` lists the checks.
+
+**Testbench** (`xy2_bfm_tb`):
+- New test cases `clock_period_check` (gap without clock alert, one long and one short period, both inside a 30 ns margin, stopped clock: alert between 1 ns before and 1 ns after one period, receive still ends at its timeout), `setup_hold_check` (data on the rising edge and a change 70 ns before the edge pass; 20 ns before on X, 70 ns after on Y, SYNC falling 20 ns before the edge fail; `NO_ALERT`), `gap_check`, `invalid_line_levels`, `transmit_without_clock`. The setup/hold values lie between the two limits, so swapped limits are noticed.
+- `drive_slot_by_hand` drives `C_SLOT_A` without the BFM, with a late or `'X'` SYNC at the last bit; `change_one_period` changes one SENDCK period.
+- The scan head uses `gap_severity => NO_ALERT` except in `gap_check`, because test steps leave gaps between slots.
+- `check_alerts` now raises `TB_FAILURE` on a mismatch, and every step counts its alerts right after the BFM call, before checking the returned values (F-027).
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 18 of 18 (`evidence/increment_4/regression_nvc.log`, tested state `evidence/increment_4/tested_state.txt`) |
+
+Mutations (scratch copies, `evidence/increment_4/mutate.py`, `run_mutations.sh`, one log each). The `earlier_` ones recheck the increment 2 and 3 mutations under the fixed alert counting:
+
+| Mutation | Detected by |
+|----------|-------------|
+| No short-period check | `clock_period_check` |
+| No clock-stop check | `clock_period_check` |
+| Setup and hold limits swapped | `setup_hold_check` |
+| No hold check | `setup_hold_check` |
+| No gap check | `gap_check` |
+| SYNC `'X'` not a framing error | `invalid_line_levels` |
+| Transmit waits for SENDCK without limit | `transmit_without_clock` |
+| 12 mutations of increments 2–3 (type bits, parity inversion, framing, expect, word-error alerts, status) | each by at least one test case, see the logs |
+
+Not detected, and removed: tracking the SYNC fall at the call in addition to every wake; the first wake records the same fall, so the call was redundant.
+
+Findings during the increment: F-027 (alert counting could be masked by the testbench's own failing checks), F-028 (time-0 edge and gaps between test steps), F-029 (a too long period never reaches the period check).

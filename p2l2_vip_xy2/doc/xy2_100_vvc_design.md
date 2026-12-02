@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.18 |
+| Revision | 0.19 |
 | Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). |
 | Specification | `xy2_100_spec.md` rev 0.5 (approved 2026-12-01) |
 
@@ -239,9 +239,9 @@ Idle levels: in the controller role SENDCK is `'0'` at time 0; before the first 
 Checks performed by the scan-head procedures while they run (severities in 4.9):
 - **word error**: parity error, undefined type, or a bit that is not `'0'`/`'1'` (4.6) on any axis, one alert per axis;
 - **framing**: SYNC high for a number of bit periods other than 19, or SYNC sampled as something other than `'0'`/`'1'`;
-- **gap**: SYNC low for more than one bit period before a word start, when SYNC was high before (the low time is measured from the falling SYNC transition, also if it lies before the call);
-- **clock period**: a rising-edge-to-rising-edge time outside `clock_period ± clock_period_margin`; also raised when no rising edge comes within `clock_period + clock_period_margin` (clock stopped, REQ-027);
-- **setup/hold**: SYNC or an axis channel changes less than `setup_time` before or less than `hold_time` after a falling SENDCK edge;
+- **gap**: SYNC low for more than one bit period (`clock_period + clock_period_margin`) before a word start, when SYNC was high before (the low time is measured from the falling SYNC transition, also if it lies before the call);
+- **clock period**: a rising-edge-to-rising-edge time shorter than `clock_period - clock_period_margin`, or no rising edge within `clock_period + clock_period_margin` after the previous one (or after the call). The second covers a stopped clock (REQ-027) and a too long period alike: it is raised when the limit has passed, once until the next rising edge, so a too long period gives one alert (D-65);
+- **setup/hold**: SYNC or an axis channel changes less than `setup_time` before or less than `hold_time` after a falling SENDCK edge; at most one of the two per edge; the hold window of the edge where the procedure returns is not checked (the procedure has returned);
 - **timeout**: no slot (receive) or no matching slot (expect) within the timeout.
 
 Private helpers (package body only): encoding and parity, decoding, bit sampling with the checks, framing detection, driving one status frame without receiving (used by the VVC's idle action), `to_string` building blocks.
@@ -980,6 +980,7 @@ None.
 | D-62 | What does the BFM transmit-and-receive-status do with `status_enabled = false`? | `TB_ERROR`, nothing sent | Same rule as the VVC status commands; the VVC can rely on the BFM check | User, 2026-12-02 (Q-20, increment 3) |
 | D-63 | What does the scan head leave on the status lines between frames? | The last driven bit until the next status frame (`'Z'` if never driven) | Status bit 0 must stay until the controller samples it at the next rising edge, after the receive has returned; driving `'0'` later would need an assignment timed from the config, as in D-59 | User, 2026-12-02 (Q-21, increment 3) |
 | D-64 | Should `t_xy2_if` hold the axis lines as arrays indexed by `t_xy2_axis` (`channel(AXIS_X)`, `status(AXIS_X)`), so the BFM needs no per-axis access helpers? | No: named fields `channel_x` … `z_stat` stay | A purely internal array view is not possible in VHDL (no signals in a package body or procedure; an alias cannot join separate fields; an aggregate target would also drive unused axes). The public array form would shorten the BFM by four small helpers but give users longer names that no longer match the spec's signal names | User, 2026-12-02 (increment 3 review) |
+| D-65 | How do the scan-head timing checks decide in cases the rules leave open? | A too long period is reported by the clock-stop alert when `clock_period + clock_period_margin` has passed (one alert, same severity); the gap threshold is `clock_period + clock_period_margin`; at most one setup/hold alert per edge; the hold window of the returning edge is not checked | A period cannot be known to be too long before its edge comes, and reporting it again at the edge would give two alerts for one fault; the margin applies to every timing comparison | Claude, 2026-12-02 (increment 4; internal, for review) |
 
 ## 12. Change history
 
@@ -1003,3 +1004,4 @@ None.
 | 0.16 | 2026-12-02 | Received frame with a framing error (4.6, 4.7; D-60) | User, 2026-12-02 (Q-18) |
 | 0.17 | 2026-12-02 | Transmit at the current rising edge, status disabled in the BFM, status lines between frames (4.7, 4.10, 5.1, 7.4; D-61…D-63) | User, 2026-12-02 (Q-19…Q-21) |
 | 0.18 | 2026-12-02 | Interface record with named fields kept (D-64; decision log only) | User, 2026-12-02 |
+| 0.19 | 2026-12-02 | Scan-head timing checks made precise (4.7; D-65) | pending (increment 4 review) |
