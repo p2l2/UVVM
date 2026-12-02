@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.15 |
+| Revision | 0.16 |
 | Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). |
 | Specification | `xy2_100_spec.md` rev 0.5 (approved 2026-12-01) |
 
@@ -221,6 +221,7 @@ Idle levels: in the controller role SENDCK is `'0'` at time 0; before the first 
 | `1xx` other | `POSITION_18`, `parity_error` | `POSITION_18` |
 | `000`, `010`, `011` | `RAW` (undefined type) | `RAW` (undefined type) |
 
+- A frame with a framing error (SYNC high for other than 19 bit periods): every axis in use is `RAW` with `line_bits` = the samples from bit 19 downward (the first 20 of a too long frame), bits not sampled in a too short frame are `'U'`; the words are not decoded, so the framing alert is the only alert. Expect counts such a frame as a non-matching slot.
 - A received status word is `RAW` with `parity_error = false` (status words have no parity, spec §7.2). Axes beyond `num_axes` are `C_XY2_NO_WORD`.
 - A bit sampled as something other than `'0'`/`'1'` (`'X'`, `'Z'`, `'U'`, …): a forward word with such a bit is `RAW` with `line_bits` as sampled and raises the word-error alert (4.7); status bits are returned as sampled, without an alert, because status is not interpreted.
 - Controller transmit accepts `POSITION_16`, `POSITION_18`, `COMMAND` and `RAW`; a `RAW` word is sent as its 20 bits unchanged (REQ-033). Status words (`xy2_scan_head_transmit_status`, `default_status`) are `RAW` only.
@@ -232,7 +233,7 @@ Idle levels: in the controller role SENDCK is `'0'` at time 0; before the first 
 |-----------|--------|
 | `xy2_controller_transmit` | Starts at the next rising SENDCK edge; drives SYNC and the `num_axes` channels on each rising edge, bit 19 first; returns at the falling edge where the receiver samples the last bit; afterwards SYNC stays `'0'` and the channels keep the parity bit until the next transmit (the data lines carry no information outside a word, spec §5; the VVC drives `'0'` in gaps, 4.8). Two calls without delay are therefore back to back (REQ-013). Each wait for a rising SENDCK edge lasts at most `config.timeout`; if no edge comes, the BFM raises an alert with `timeout_severity` ("SENDCK not running") and returns without finishing the slot. A gap of N bit periods in a BFM testbench = `wait for N * clock_period` between two calls. Applies `config.error_injection` (4.11). |
 | `xy2_controller_transmit_and_receive_status` | As transmit; also samples the status lines on rising edges and returns the status of the same frame (status bit n is sampled with the SYNC level of forward bit n, spec §6). It returns half a bit period later than transmit, at the rising edge that samples status bit 0, which is also the next slot boundary. With `config.error_injection.sync_high_bit_periods` other than 19 it raises `TB_ERROR`, because that frame has no 20-bit status; framing errors are injected with transmit. |
-| `xy2_scan_head_receive` | Samples SYNC and the channels on falling edges. Returns the first word slot whose bit 19 is sampled after the call starts (REQ-029); a word that has already started is skipped. With `status_enabled` it drives `config.default_status` in the status frame of the received slot, from status bit 19 downward while the frame lasts: when SYNC falls early the rest is cut off, and in a too long frame the status lines are `'0'` after bit 0. Returns at the falling edge where P is sampled. |
+| `xy2_scan_head_receive` | Samples SYNC and the channels on falling edges. Returns the first word slot whose bit 19 is sampled after the call starts (REQ-029); a word that has already started is skipped. With `status_enabled` it drives `config.default_status` in the status frame of the received slot, from status bit 19 downward while the frame lasts: when SYNC falls early the rest is cut off, and in a too long frame the status lines are `'0'` after bit 0. Returns at the falling edge where P is sampled; after a framing error at the first sample with SYNC low, also after a too long frame. |
 | `xy2_scan_head_expect` | Receives slots as above until one matches (type and value on all `num_axes` axes) or `max_receptions` slots have been received (0 = any number until the timeout); then a mismatch alert with `alert_level`, naming each differing axis with expected and received word. |
 
 Checks performed by the scan-head procedures while they run (severities in 4.9):
@@ -973,6 +974,7 @@ None.
 | D-57 | How do the two processes of `xy2_bfm_tb` synchronize? | `await_barrier`, one barrier per step | The pattern `p2l2_vip_mdio/tb/maintenance_tb/mdio_bfm_tb.vhd` actually uses (F-020) | User, 2026-12-02 (Q-17) |
 | D-58 | Word constructors pure or impure? | `impure function` | They raise TB_ERROR through UVVM's alert handling (shared variables), which a pure function may not call; UVVM declares `normalize_and_check` impure for the same reason. Callers see no difference | User, 2026-12-02 (increment 1) |
 | D-59 | What does a BFM transmit leave on the channels after its slot? | The parity bit, until the next transmit; SYNC `'0'` | Driving `'0'` at the next rising edge needed a scheduled assignment timed from the config (wrong when the testbench clock differs) and a cancel by re-driving the resolved line value for back-to-back calls; the lines carry no information outside a word | User, 2026-12-02 (increment 1 review) |
+| D-60 | What do receive and expect return for a frame with a framing error? | `RAW` with the sampled bits from bit 19 down (unsampled `'U'`), no decoding; receive returns at the end of the frame; expect counts it as non-matching | One injected framing error gives exactly one alert (REQ-025); decoding a cut or long frame would add parity or word-error alerts | User, 2026-12-02 (Q-18) |
 
 ## 12. Change history
 
@@ -993,3 +995,4 @@ None.
 | 0.13 | 2026-12-02 | BFM testbench synchronization with `await_barrier` (7.2; D-57) | User, 2026-12-02 (Q-17) |
 | 0.14 | 2026-12-02 | Word constructors declared `impure` (5.1; D-58) | User, 2026-12-02 |
 | 0.15 | 2026-12-02 | BFM transmit leaves the parity bit on the channels after its slot (4.7; D-59) | User, 2026-12-02 |
+| 0.16 | 2026-12-02 | Received frame with a framing error (4.6, 4.7; D-60) | User, 2026-12-02 (Q-18) |

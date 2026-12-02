@@ -2,9 +2,9 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.4 |
-| State | Stage 5.3 – Increment 1: BFM transfer implemented; NVC regression PASS (6 test cases) |
-| Design | `xy2_100_vvc_design.md` rev 0.15 |
+| Revision | 0.5 |
+| State | Stage 5.3 – Increment 2: BFM expect and error injection implemented; NVC regression PASS (11 test cases) |
+| Design | `xy2_100_vvc_design.md` rev 0.16 |
 | Base | `p2l2_vip_xy2` @ `60db1397` |
 
 ## 1. Skeleton
@@ -122,7 +122,15 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 (stopped-clock alert implemented, tested in increment 4) | yes, except the stopped clock | `transmit_and_receive_word_types`, `back_to_back_transmits` |
 | REQ-013 Back to back (BFM part) | increment 1 | yes | `back_to_back_transmits` |
-| REQ-020 Scan-head receive | increment 1 (timeout and terminate implemented, tested in increment 2) | yes, except timeout | all increment 1 test cases |
+| REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
+| REQ-015 Parity error injection | increment 2 (BFM) | yes | `parity_error_injection` |
+| REQ-016 Type-bit error injection | increment 2 (BFM) | yes | `type_bits_error_injection` |
+| REQ-017 SYNC-length error injection | increment 2 (BFM) | yes | `sync_length_error_injection` |
+| REQ-021 Expect | increment 2 | yes | `expect_match_and_mismatch` |
+| REQ-022 Word-error alert | increment 2 (`'X'`/`'Z'` samples: increment 4) | yes, except `'X'`/`'Z'` | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words` |
+| REQ-025 Framing alert | increment 2 (SYNC `'X'`: increment 4) | yes, except SYNC `'X'` | `sync_length_error_injection` |
+| REQ-028 Receive timeout | increment 2 | yes | `receive_timeout`, `expect_match_and_mismatch` |
+| REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
 | REQ-033 Raw words | increment 1 | yes | `transmit_raw_words` |
 
@@ -153,4 +161,27 @@ Design change: the constructors are `impure function` (D-58, design 5.1 rev 0.14
 Mutation (scratch copy): 18-bit positions sent with even instead of odd parity → 3 of 5 BFM test cases fail (`evidence/increment_1/mutation_parity_18_even.log`). The full mutation set runs in Stage 5.4.
 
 Evidence: `evidence/increment_1/regression_nvc.log`, `evidence/increment_1/tested_state.txt`. Findings during the increment: F-021, F-022 (both known pitfalls); F-023, F-024: Questa 2025.3 crashed on a nested function in `to_string`, found by the user in a GUI run; the helper is now a private package-body function.
+
+### 3.3 Increment 2 – BFM expect and error injection
+
+**Source** (`src/xy2_bfm_pkg.vhd`):
+- `xy2_controller_transmit` applies `config.error_injection`: word errors are applied in `encode` (type bits, then parity over the bits sent, then the inversion); the frame loop runs for `sync_high_bit_periods + 1` bits, cutting the word or adding `'0'` bits. A word error on a `RAW` axis raises `TB_ERROR` and sends nothing. The completion log says "with error injection" when it was set.
+- `receive_slot` frames by SYNC (the frame ends at the first sample with SYNC low), raises the framing alert and returns the bits as sampled (D-60), or decodes and raises one word-error alert per axis (parity error, undefined type, bits other than `'0'`/`'1'`). It takes a deadline, so expect can share one timeout over several slots.
+- `xy2_scan_head_expect`: timeout from the parameter or `config.timeout`; `TB_ERROR` for `max_receptions = 0` without timeout; compares the word (type and value) per axis; the mismatch alert lists every differing axis of the last slot.
+
+**Test cases** (`xy2_bfm_tb`): `expect_match_and_mismatch`, `receive_timeout`, `parity_error_injection`, `type_bits_error_injection`, `sync_length_error_injection`. Expected alerts are counted right after the step that raises them; the expect steps also check that the alert comes after the slots and not at the timeout (F-025). `transmit_raw_words` now expects the three word-error alerts of its undefined words. `check_alerts` moved to the architecture so both role processes use it.
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 11 of 11 (`evidence/increment_2/regression_nvc.log`) |
+
+Mutations (scratch copies, `evidence/increment_2/mutate.py`, one log each):
+
+| Mutation | Detected by |
+|----------|-------------|
+| Type-bit error on an 18-bit position replaces bits 19..17 instead of bit 19 | `type_bits_error_injection` |
+| `invert_parity` ignored | `parity_error_injection`, `type_bits_error_injection` |
+| No framing check | `sync_length_error_injection` |
+| Expect ignores `max_receptions` | `expect_match_and_mismatch` |
+| Expect ignores its own timeout | `expect_match_and_mismatch`, `receive_timeout` |
 
