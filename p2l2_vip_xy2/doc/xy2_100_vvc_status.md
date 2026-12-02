@@ -6,8 +6,8 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 
 | Field | Value |
 |-------|-------|
-| Phase | Phase 5 – Implementation and verification: not started |
-| Next step | Phase 5 – Implementation and verification: show the increment overview (design section 8), ask implementation mode, confirm shared-file scope (section 9.2), development simulator (NVC), commit policy; then Stage 5.1 – Generate skeleton |
+| Phase | Phase 5 – Implementation and verification: Stage 5.2 – First testbench and regression script |
+| Next step | Stage 5.2 – First testbench and regression script: Q-17 answered (D-57, design rev 0.13); **waiting for explicit approval of Stage 5.2** to start Stage 5.3 – Increment 1: BFM transfer |
 | Commit policy | The user commits all files; Claude never commits (stated 2026-12-01) |
 | Special request | Keep skill-improvement notes for a retrospective in memory `xy2-100-skill-retro.md` throughout the run |
 
@@ -16,7 +16,7 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 | Field | Value |
 |-------|-------|
 | Checkout / Git root | `/home/rhintersteininger/Repositories/p2l2/UVVM` (`origin git@github.com:p2l2/UVVM.git`) |
-| Branch / HEAD | `p2l2_vip_xy2` @ `b38e32d0` (clean apart from untracked `p2l2_vip_xy2/`) |
+| Branch / HEAD | `p2l2_vip_xy2` @ `60db1397` (user commit of the four workflow documents, 2026-12-02; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
 | UVVM version | `versions.txt`: uvvm_util v2.22.0, uvvm_vvc_framework v2.12.16; `CHANGES.TXT` v2 2026.10.27 |
 | VIP dir / library | `p2l2_vip_xy2/`, library `p2l2_vip_xy2`, VVC name `xy2` (renamed from `p2l2_vip_xy2_100` on 2026-12-01; workflow files keep the `xy2_100_` prefix) |
 | `<doc_dir>` | `p2l2_vip_xy2/doc/` — workflow documents are committed and shipped |
@@ -31,15 +31,23 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 
 ## Settings
 
-Implementation mode, shared-file scope, generator answers: not decided yet (Phase 5).
+- Implementation mode: **per increment** (user, 2026-12-02).
+- Increments: 1–4 BFM, 5a VVC basics and SENDCK, 5b continuous stream, 6–8 VVC (design rev 0.11, D-52).
+- Shared-file scope: design 9.2 approved; `adaptations_pkg` in Stage 5.1, the rest in Stage 5.4 (D-53).
+- Development simulator: NVC; all working simulators in Stage 5.4.
+- Generator answers: design 4.12; used as is on 2026-12-02 (`xy2`, y, y, y, n, 1, n).
+- Files written in Stage 5.1: `p2l2_vip_xy2/src/*.vhd` (7), `LICENSE.TXT`, `README.TXT`, `CHANGES.TXT`, `VERSION.TXT`, `.gitignore`, `script/compile_*.do`, `script/compile_order.txt`, `script/README.txt`; shared: `uvvm_util/src/adaptations_pkg.vhd` (`-- XY2` block).
 
 ## Artifacts
 
 | Artifact | Path | Revision / status |
 |----------|------|-------------------|
 | Protocol spec | `xy2_100_spec.md` | 0.5, APPROVED 2026-12-01 (sources S1–S6, no open assumptions) |
-| Design | `xy2_100_vvc_design.md` | 0.10, Phases 2–4 APPROVED (REQ-001…033, D-1…D-51, 30 test cases, 8 increments); no open questions |
-| Findings log | `xy2_100_vvc_findings.md` | F-001…F-016 |
+| Design | `xy2_100_vvc_design.md` | 0.13, Phases 2–4 APPROVED; increment split, config corrections and Q-17 approved (REQ-001…033, D-1…D-57, 30 test cases, 9 increments); no open questions |
+| Findings log | `xy2_100_vvc_findings.md` | F-001…F-020 |
+| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.3, sections 1 Skeleton, 2 First testbench (NVC regression PASS, 2 temporary test cases) |
+| Skeleton evidence | `evidence/stage5_1_generator/` | untouched generator output, answers, NVC compile log (PASS) |
+| Stage 5.2 evidence | `evidence/stage5_2/` | NVC regression log, tested state (HEAD `60db1397` + uncommitted files) |
 
 ## Approvals
 
@@ -50,6 +58,7 @@ Implementation mode, shared-file scope, generator answers: not decided yet (Phas
 | 2 – VVC features | APPROVED 2026-12-01 (design rev 0.5, 29 features) |
 | 3 – VVC architecture | APPROVED 2026-12-02 (design rev 0.8, incl. feature changes U-12, REQ-011/015/017/019/027, new REQ-033) |
 | 4 – Testbench architecture | APPROVED 2026-12-02 (design rev 0.10; Q-16 a) |
+| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56) |
 
 ## Open items
 

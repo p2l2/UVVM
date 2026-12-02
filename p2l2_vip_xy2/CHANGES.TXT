@@ -1,0 +1,7 @@
+P2L2 VIP XY2 - Overview on Versions and Changes
+==============================================================
+
+v1.0.0
+----------
+Released: 2026-XX-XX
+- Initial version of XY2 VIP (XY2-100).

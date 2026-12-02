@@ -2,8 +2,8 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.10 |
-| Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02). |
+| Revision | 0.13 |
+| Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). |
 | Specification | `xy2_100_spec.md` rev 0.5 (approved 2026-12-01) |
 
 Spec sections are cited as "spec §n". Roles: **C** = controller role, **H** = scan-head role (spec §10). A **word slot** is one word period: one 20-bit word on every axis channel of the instance, framed by one SYNC cycle. A **status slot** is the 20 bits on every status channel during the same SYNC frame (spec §7.2).
@@ -126,8 +126,10 @@ Priorities: **Critical** — the VVC is useless without it; **High** — needed 
 
 | Reference field | Here | Reason |
 |-----------------|------|--------|
-| `inter_bfm_delay` | dropped | The stream runs back to back by definition; spacing comes from repeat slots, `insert_delay` and `xy2_controller_insert_gap` |
-| `cmd_queue_*`, `result_queue_*`, `msg_id_panel`, `parent_msg_id_panel`, `bfm_config` | kept | Framework fields read by the generated support code |
+| `inter_bfm_delay` | kept, not applicable | The framework's `td_vvc_entity_support_pkg` reads the field, so `t_vvc_config` must have it; the executor never applies it, because the stream runs back to back by definition and spacing comes from repeat slots, `insert_delay` and `xy2_controller_insert_gap`. Documented as in `bitvis_vip_clock_generator`: "required by the VVC Framework, not applicable for this VVC" |
+| `msg_id_panel`, `bfm_config` | kept | Read or written by the framework (`get_msg_id_panel`, `vvc_constructor`) |
+| `cmd_queue_*`, `result_queue_*` | kept, with the generator's comment "DEPRECATED: will be removed in v3. Use entity generic constants instead." | The framework takes the queue limits from the entity generics and never reads these fields; every official VIP still has them, so testbenches that set them keep compiling |
+| `parent_msg_id_panel` | dropped from `t_vvc_config` | Not read by the framework; SPI needs it only for hierarchical VVCs. It stays in the command record and as a method parameter (5.3), as generated and as in `p2l2_vip_mdio` |
 | UART `error_injection` (VVC probabilities), `bit_rate_checker`, `unwanted_transaction_*` | dropped | Deterministic error injection only (4.11); period check in the BFM config; Unwanted Activity Detection excluded (4.4) |
 | new: `skip_repeated_slots` | added | REQ-031(b) |
 | BFM `timeout`, `timeout_severity`, `id_for_bfm`, `id_for_bfm_wait`, `error_injection` | kept | Same use as in UART |
@@ -785,7 +787,7 @@ No randomized stimulus: the VVC has no random features, so no statistical checks
 
 | File | Content |
 |------|---------|
-| `tb/maintenance_tb/xy2_bfm_tb.vhd` | BFM tests. One process per role (controller BFM, scan-head BFM), synchronized with `block_flag`/`unblock_flag` (the two-process pattern of `p2l2_vip_mdio/tb/maintenance_tb/mdio_bfm_tb.vhd`); a SENDCK process with enable, period and high time set by the test; the line recorder. The axis count and status setting come from the BFM config, so one testbench covers 2 and 3 axes. |
+| `tb/maintenance_tb/xy2_bfm_tb.vhd` | BFM tests. One process per role (controller BFM, scan-head BFM), synchronized with `await_barrier`, one barrier per step (the two-process pattern of `p2l2_vip_mdio/tb/maintenance_tb/mdio_bfm_tb.vhd`); a SENDCK process with enable, period and high time set by the test; the line recorder. The axis count and status setting come from the BFM config, so one testbench covers 2 and 3 axes. |
 | `tb/maintenance_tb/xy2_vvc_tb.vhd` | VVC test sequencer, the line recorder, `GC_TESTCASE` dispatch |
 | `tb/maintenance_tb/xy2_vvc_th.vhd` | Test harness: `ti_uvvm_engine` and three links (below) |
 
@@ -838,10 +840,10 @@ Test cases that check an invalid call count the expected `TB_ERROR`/`ERROR` aler
 
 | Test case | Checks | Features | Increment |
 |-----------|--------|----------|-----------|
-| `sendck_generation` | SENDCK runs from time 0 with no commands, with the configured period and high time; a change at time 0 applies from the first rising edge, a change during a word at the next period; an invalid pair raises `TB_ERROR` and the last valid values stay | REQ-010, REQ-011 | 5 |
-| `transmit_and_receive` | VVC transmit to VVC receive/expect on links A (2 axes) and B (3 axes), all word types, `fetch_result` | REQ-001, REQ-002, REQ-003, REQ-006, REQ-012, REQ-020 | 5 |
-| `continuous_stream` | Gaps until every axis has sent a position, also after a slot with command words; then repeat slots of the last position words only; N queued slots take exactly N × 20 periods; `insert_delay` holds the positions; a command waits at most one slot; `await_completion` returns while the stream runs | REQ-013, REQ-014, REQ-006 | 5 |
-| `role_and_argument_errors` | `TB_ERROR` for a command of the other role, `NO_WORD` within `num_axes`, a word beyond it, a run-time change of `num_axes` or `status_enabled` | REQ-001, REQ-002 | 5 |
+| `sendck_generation` | SENDCK runs from time 0 with no commands, with the configured period and high time; a change at time 0 applies from the first rising edge, a change during a word at the next period; an invalid pair raises `TB_ERROR` and the last valid values stay | REQ-010, REQ-011 | 5a |
+| `transmit_and_receive` | VVC transmit to VVC receive/expect on links A (2 axes) and B (3 axes), all word types, `fetch_result` | REQ-001, REQ-002, REQ-003, REQ-006, REQ-012, REQ-020 | 5a |
+| `continuous_stream` | Gaps until every axis has sent a position, also after a slot with command words; then repeat slots of the last position words only; N queued slots take exactly N × 20 periods; `insert_delay` holds the positions; a command waits at most one slot; `await_completion` returns while the stream runs | REQ-013, REQ-014, REQ-006 | 5b |
+| `role_and_argument_errors` | `TB_ERROR` for a command of the other role, `NO_WORD` within `num_axes`, a word beyond it, a run-time change of `num_axes` or `status_enabled` | REQ-001, REQ-002 | 5a |
 | `error_injection` | Parity, type-bit and SYNC-length injection through the VVC; the copy at call time ("set, call, set back" injects exactly one slot); the repeat slots after it are correct; multicast/broadcast with error injection set raises `TB_ERROR`, without it works | REQ-014, REQ-015, REQ-016, REQ-017 | 6 |
 | `insert_gap` | `transmit A; insert-gap N; transmit B` gives SYNC low for exactly N + 1 bit periods and B framed on a rising edge; a gap without a following transmit continues with repeat slots of A; the scan head's gap alert fires with the default configuration and not with `NO_ALERT` | REQ-018, REQ-032 | 6 |
 | `status_commands` | Transmit-and-receive-status and receive-status return the status of their frame; receive-status before the stream has started raises `TB_ERROR`; `default_status` in every frame; transmit-status for exactly one frame, then the default; a changed default from the next frame on | REQ-019, REQ-030 | 7 |
@@ -864,12 +866,13 @@ Run in Stage 5.4, each on a scratch copy of the source; each must make at least 
 | 2 – BFM expect and error injection | Check received slots and inject and detect parity, type-bit and SYNC-length errors. | Expect (REQ-021), error injection (REQ-015, REQ-016, REQ-017), word-error and framing alerts (REQ-022, REQ-025), timeout (REQ-028), skip in expect (REQ-031 a) | M |
 | 3 – BFM status | Drive and receive status in the frame of the forward words, at all clock rates. | Status enable (REQ-007), receive status (REQ-019), drive status (REQ-030), clock rates (REQ-004) | S |
 | 4 – BFM timing checks | Report clock, setup/hold, gap and line-level problems while receiving. | Period and clock stop (REQ-024, REQ-027), setup/hold (REQ-026), gaps (REQ-032), `'X'`/`'Z'` samples, transmit without clock | M |
-| 5 – VVC controller stream | Generate SENDCK and the continuous stream in the VVC, with scan-head receive/expect commands to check it. | Role (REQ-002), VVC basics (REQ-006), SENDCK (REQ-010, REQ-011), back to back and repeat slots (REQ-013, REQ-014) | L |
+| 5a – VVC basics and SENDCK | Generate SENDCK in the VVC and transfer queued slots from controller to scan head with transmit, receive and expect commands. | Role (REQ-002), VVC basics (REQ-006), SENDCK (REQ-010, REQ-011) | M |
+| 5b – VVC continuous stream | Run the idle action of the executor: gaps before the first positions, then repeat slots, back to back with queued slots. | Back to back and repeat slots (REQ-013, REQ-014), REQ-006 with a running stream | M |
 | 6 – VVC error injection and gaps | Inject errors and gaps through VVC commands without disturbing the stream. | Error injection copied at call time (REQ-015…REQ-017), insert-gap (REQ-018), gap check in the VVC (REQ-032) | M |
 | 7 – VVC status | Transfer status in both roles through the VVC. | Status commands (REQ-019, REQ-030), status disabled and passive observation (REQ-007), clock rates (REQ-004) | M |
 | 8 – VVC reception, scoreboard and Transaction Info | Receive a repeating stream, send results to the scoreboard, publish Transaction Info and complete the framework methods. | Skip repeated slots (REQ-031), scoreboard (REQ-023), checks through the VVC (REQ-022, REQ-024, REQ-025), REQ-006 remainder | M |
 
-Integration of the shared files (section 9) follows in Stage 5.4.
+The `-- XY2` block in `adaptations_pkg` is added in Stage 5.1, because the generated VVC needs its constants from the first compile; the other shared files (section 9.2) follow in Stage 5.4.
 
 ## 9. Integration checklist
 
@@ -961,6 +964,12 @@ None.
 | D-49 | How are both axis counts and status settings covered? | Three fixed links in the harness (2 axes + status + passive observer, 3 axes + status, 2 axes without status); no generic sweep | Every run covers every combination; `test.py` stays within the permitted edits | User, 2026-12-02 (Phase 4 approved) |
 | D-50 | How is the controller output checked independently of the VIP's decoder? | A line recorder process in each testbench that only collects bits and times; tests compare with hand-written bit patterns | An encoder error that the decoder mirrors would otherwise pass loopback | User, 2026-12-02 (Phase 4 approved) |
 | D-51 | FuseSoC `.core` file for XY2? | None for now, as `p2l2_vip_mdio` | The open `p2l2_vip_pwm` PR adds a `.core` file; follow the decision made there | User, 2026-12-02 (Q-16 a) |
+| D-52 | Increment 5 in one piece? | Split into 5a (VVC basics and SENDCK) and 5b (continuous stream) | The idle-action executor deviates from the generator template (4.13) and gets a diff of its own for review | User, 2026-12-02 (Phase 5 start) |
+| D-53 | When are the XY2 constants added to `adaptations_pkg`? | In Stage 5.1, the other shared files in Stage 5.4 | The generated VVC aliases them from the first compile; a local copy first would be one more edit to undo | User, 2026-12-02 (Phase 5 start) |
+| D-54 | `inter_bfm_delay` is read by the framework: drop it anyway? | Kept in `t_vvc_config`, not applied by the executor, documented as not applicable | Without it the VIP does not compile (F-017); `bitvis_vip_clock_generator` precedent | User, 2026-12-02 (Stage 5.1, S-4) |
+| D-55 | `parent_msg_id_panel` in `t_vvc_config`? | Left out; kept in the command record and the method parameter | The framework never reads the config field (F-018); generator and `p2l2_vip_mdio` omit it | User, 2026-12-02 (Stage 5.1, S-5) |
+| D-56 | Keep the deprecated `cmd_queue_*`/`result_queue_*` config fields? | Kept, with the generator's "DEPRECATED" comments | The framework does not read them (F-019), but every official VIP has them; keeping them avoids a convention deviation | User, 2026-12-02 (Stage 5.1, S-10) |
+| D-57 | How do the two processes of `xy2_bfm_tb` synchronize? | `await_barrier`, one barrier per step | The pattern `p2l2_vip_mdio/tb/maintenance_tb/mdio_bfm_tb.vhd` actually uses (F-020) | User, 2026-12-02 (Q-17) |
 
 ## 12. Change history
 
@@ -976,3 +985,6 @@ None.
 | 0.8 | 2026-12-02 | Final Phase 3 check: scan-head commands start without frames (4.8; D-42); non-`'0'`/`'1'` samples (4.6, 4.7; D-43); status with injected SYNC length (4.7, 4.10; D-44); controller transmits `RAW` words (new REQ-033, 4.3, 4.6, 4.10, 4.11, 5.1, 5.3; D-45); Transaction Info sketch (5.4; D-46); `sync_high_bit_periods = 0` removed from 4.10; compatibility column in 4.13; `skip_repeated_slots` with `timeout` documented (5.3, U-12; D-47) | User, 2026-12-02 (Phase 3 approved) |
 | 0.9 | 2026-12-02 | Test plan (7), increments (8), integration checklist (9), Q-16; D-48…D-50 | — |
 | 0.10 | 2026-12-02 | Q-16 answered: no FuseSoC `.core` for now (D-51); D-48…D-50 approved | User, 2026-12-02 (Phase 4 approved) |
+| 0.11 | 2026-12-02 | Increment 5 split into 5a/5b (8, 7.4; D-52); `adaptations_pkg` block in Stage 5.1 (8; D-53) | User, 2026-12-02 (Phase 5 start) |
+| 0.12 | 2026-12-02 | Config record after the skeleton comparison: `inter_bfm_delay` kept as not applicable, `parent_msg_id_panel` left out, queue fields kept as deprecated (4.1; D-54…D-56) | User, 2026-12-02 (Stage 5.1) |
+| 0.13 | 2026-12-02 | BFM testbench synchronization with `await_barrier` (7.2; D-57) | User, 2026-12-02 (Q-17) |
