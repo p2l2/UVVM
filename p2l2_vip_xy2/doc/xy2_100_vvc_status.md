@@ -6,8 +6,8 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 
 | Field | Value |
 |-------|-------|
-| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 2: BFM expect and error injection |
-| Next step | Stage 5.3 – Increment 2: BFM expect and error injection: **boundary, waiting for the user** (report 3.3); then Increment 3: BFM status |
+| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 4: BFM timing checks |
+| Next step | **Waiting for the user's commit of increment 3** (files: `src/xy2_bfm_pkg.vhd`, `tb/maintenance_tb/xy2_bfm_tb.vhd`, design, report, findings, status); check it against `evidence/increment_3/tested_state.txt`, then Stage 5.3 – Increment 4: BFM timing checks (REQ-024, REQ-026, REQ-027, REQ-032, `'X'`/`'Z'` samples, transmit without clock) |
 | Commit policy | The user commits all files; Claude never commits (stated 2026-12-01) |
 | Special request | Keep skill-improvement notes for a retrospective in memory `xy2-100-skill-retro.md` throughout the run |
 
@@ -16,7 +16,7 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 | Field | Value |
 |-------|-------|
 | Checkout / Git root | `/home/rhintersteininger/Repositories/p2l2/UVVM` (`origin git@github.com:p2l2/UVVM.git`) |
-| Branch / HEAD | `p2l2_vip_xy2` @ `60db1397` (user commit of the four workflow documents, 2026-12-02; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
+| Branch / HEAD | `p2l2_vip_xy2` @ `02d10567` (user commit of increment 2, matches the tested state in `evidence/increment_2/`; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
 | UVVM version | `versions.txt`: uvvm_util v2.22.0, uvvm_vvc_framework v2.12.16; `CHANGES.TXT` v2 2026.10.27 |
 | VIP dir / library | `p2l2_vip_xy2/`, library `p2l2_vip_xy2`, VVC name `xy2` (renamed from `p2l2_vip_xy2_100` on 2026-12-01; workflow files keep the `xy2_100_` prefix) |
 | `<doc_dir>` | `p2l2_vip_xy2/doc/` — workflow documents are committed and shipped |
@@ -43,13 +43,14 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | Artifact | Path | Revision / status |
 |----------|------|-------------------|
 | Protocol spec | `xy2_100_spec.md` | 0.5, APPROVED 2026-12-01 (sources S1–S6, no open assumptions) |
-| Design | `xy2_100_vvc_design.md` | 0.16, Phases 2–4 APPROVED; increment split, config corrections, Q-17, D-58…D-60 approved (REQ-001…033, D-1…D-60, 30 test cases, 9 increments); no open questions |
-| Findings log | `xy2_100_vvc_findings.md` | F-001…F-025 |
-| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.5, sections 1–3 (increments 1–2: NVC PASS, 11 test cases) |
+| Design | `xy2_100_vvc_design.md` | 0.18, Phases 2–4 APPROVED; increment split, config corrections, Q-17…Q-21, D-58…D-64 approved (REQ-001…033, D-1…D-64, 30 test cases, 9 increments); no open questions |
+| Findings log | `xy2_100_vvc_findings.md` | F-001…F-026 |
+| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.6, sections 1–3 (increments 1–3: NVC PASS, 13 test cases) |
 | Skeleton evidence | `evidence/stage5_1_generator/` | untouched generator output, answers, NVC compile log (PASS) |
 | Stage 5.2 evidence | `evidence/stage5_2/` | NVC regression log, tested state (HEAD `60db1397` + uncommitted files) |
 | Increment 1 evidence | `evidence/increment_1/` | NVC regression log, tested state, one mutation log |
 | Increment 2 evidence | `evidence/increment_2/` | NVC regression log, tested state, 5 mutation logs, `mutate.py` |
+| Increment 3 evidence | `evidence/increment_3/` | NVC regression log, tested state (HEAD `02d10567` + uncommitted files), 6 mutation logs, `mutate.py`, `run_mutations.sh` |
 
 ## Approvals
 
@@ -60,7 +61,7 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | 2 – VVC features | APPROVED 2026-12-01 (design rev 0.5, 29 features) |
 | 3 – VVC architecture | APPROVED 2026-12-02 (design rev 0.8, incl. feature changes U-12, REQ-011/015/017/019/027, new REQ-033) |
 | 4 – Testbench architecture | APPROVED 2026-12-02 (design rev 0.10; Q-16 a) |
-| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increment 1 APPROVED 2026-12-02 (D-58, D-59) |
+| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increments 1–3 APPROVED 2026-12-02 (D-58…D-64; 1–2 committed as `d649fb24`, `02d10567`; 3 to be committed) |
 
 ## Open items
 

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.5 |
-| State | Stage 5.3 – Increment 2: BFM expect and error injection implemented; NVC regression PASS (11 test cases) |
-| Design | `xy2_100_vvc_design.md` rev 0.16 |
-| Base | `p2l2_vip_xy2` @ `60db1397` |
+| Revision | 0.6 |
+| State | Stage 5.3 – Increment 3: BFM status implemented; NVC regression PASS (13 test cases) |
+| Design | `xy2_100_vvc_design.md` rev 0.17 |
+| Base | `p2l2_vip_xy2` @ `02d10567` (increments 1–2 committed) |
 
 ## 1. Skeleton
 
@@ -133,6 +133,10 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
 | REQ-033 Raw words | increment 1 | yes | `transmit_raw_words` |
+| REQ-004 Clock rates | increment 3 (BFM) | yes | `clock_rates` |
+| REQ-007 Status enable | increment 3 (BFM) | yes | `status_transfer` |
+| REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`) | yes | `status_transfer`, `clock_rates` |
+| REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect; the one-frame status command is VVC, increment 7) | yes | `status_transfer`, `clock_rates` |
 
 ### 3.2 Increment 1 – BFM transfer
 
@@ -185,3 +189,33 @@ Mutations (scratch copies, `evidence/increment_2/mutate.py`, one log each):
 | Expect ignores `max_receptions` | `expect_match_and_mismatch` |
 | Expect ignores its own timeout | `expect_match_and_mismatch`, `receive_timeout` |
 
+### 3.4 Increment 3 – BFM status
+
+**Source** (`src/xy2_bfm_pkg.vhd`):
+- New `xy2_controller_transmit_and_receive_status`. Both transmit procedures share the private `transmit_slot`, which samples the status lines on the rising edges (status bit n with forward bit n + 1) and, for status, returns at the rising edge after the slot where status bit 0 is sampled. Status words are `RAW` on the axes in use, `NO_WORD` beyond. `TB_ERROR` and nothing sent with `status_enabled = false` (D-62) or a SYNC length other than 19.
+- A transmit called at the time of a rising SENDCK edge starts on it (`at_rising_edge`, D-61), so slots after a status transmit stay back to back.
+- `receive_slot` drives `config.default_status` with `status_enabled`: one bit per forward sample on the falling edge, bit 19 first, `'0'` after bit 0 in a too long frame, cut off when SYNC falls early; only the status lines of the axes in use. The lines keep the last bit between frames (D-63). Receive and expect raise `TB_ERROR` for a `default_status` word other than `RAW` on an axis in use and return at once.
+- New private helpers `drive_status`, `status_value`, `default_status_is_valid`, `status_bit`, `sample_status`, `status_words`, `at_rising_edge`. They are package-level subprograms with explicit parameters, not nested ones (F-024).
+
+**Testbench** (`xy2_bfm_tb`):
+- The recorder now also samples the status lines on the rising edge after each forward sample, and stores a frame at the rising edge after its last sample (so status bit 0 is included).
+- New `p_status_edge_check`: an alert if a status line changes anywhere other than on a falling SENDCK edge. It runs in every test case.
+- `status_transfer`: status disabled (lines stay `'Z'`, transmit-and-receive-status raises `TB_ERROR` and sends nothing); 2 axes, back to back, with a different default status per frame (returned and recorded bit-exact, 20 periods between rising SYNC edges, `z_stat` stays `'Z'`); 3 axes; status in frames with SYNC 18 (cut off before bit 0) and 21 (`'0'` after bit 0); `TB_ERROR` for transmit-and-receive-status with SYNC 18 and for a non-`RAW` `default_status`.
+- `clock_rates`: at 500, 250 and 100 ns, 3 axes with status, two back-to-back slots per rate: words and status bit-exact, slot spacing 20 periods. At 100 ns the scan head's `hold_time` is set to half the period, because the 10 MHz clock with 50 % duty cycle leaves only that.
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 13 of 13 (`evidence/increment_3/regression_nvc.log`, tested state `evidence/increment_3/tested_state.txt`) |
+
+Mutations (scratch copies, `evidence/increment_3/mutate.py`, run by `evidence/increment_3/run_mutations.sh`, one log each):
+
+| Mutation | Detected by |
+|----------|-------------|
+| Status bits driven bit 0 first | `status_transfer`, `clock_rates` |
+| Status driven on the lines of unused axes | `status_transfer` |
+| Transmit always waits for the next rising edge | `status_transfer`, `clock_rates` |
+| Status bit 0 sampled on the falling edge where the slot ends | `status_transfer`, `clock_rates` |
+| `status_enabled` not checked in transmit-and-receive-status | `status_transfer` |
+| `default_status` not checked | `status_transfer` |
+
+Findings during the increment: F-026 (testbench read a frame before the recorder had stored it).

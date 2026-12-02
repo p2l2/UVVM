@@ -104,6 +104,17 @@ architecture func of xy2_bfm_tb is
 
   constant C_NO_WORD_ERROR : t_xy2_word_error := C_XY2_NO_ERROR_INJECTION.word(AXIS_X);
 
+  -- Status words, written out by hand in the three layouts scan heads use: 16-bit "01", D15..D0, "00"; 16-bit
+  -- downward compatible "11", D15..D0, "00"; 18-bit "1", D17..D0, "0"
+  constant C_STATUS_A : t_xy2_axis_words := xy2_axis_words(xy2_raw(b"01_1100101000110101_00"), xy2_raw(b"1_101100111000101101_0"));
+  constant C_STATUS_B : t_xy2_axis_words := xy2_axis_words(xy2_raw(b"11_0000111100001111_00"), xy2_raw(b"01_1111000011110000_00"));
+  constant C_STATUS_3_AXES : t_xy2_axis_words :=
+    xy2_axis_words(xy2_raw(b"01_0000000000000001_00"), xy2_raw(b"11_1000000000000000_00"), xy2_raw(b"1_111111111111111111_0"));
+
+  -- Clock periods of clock_rates: 2, 4 and 10 MHz
+  type t_time_array is array (natural range <>) of time;
+  constant C_CLOCK_RATES : t_time_array := (500 ns, 250 ns, 100 ns);
+
   function invert_parity_on(constant axis : t_xy2_axis) return t_xy2_error_injection is
     variable v_errors : t_xy2_error_injection := C_XY2_NO_ERROR_INJECTION;
   begin
@@ -151,7 +162,8 @@ architecture func of xy2_bfm_tb is
   signal clock_period    : time    := C_CLOCK_PERIOD;
   signal clock_high_time : time    := C_CLOCK_PERIOD / 2;
 
-  -- Frames seen on the lines, from the rising SYNC edge to the sample with SYNC low after it
+  -- Frames seen on the lines, from the rising SYNC edge to the sample with SYNC low after it, and the status bits
+  -- of the frame up to the rising edge after that sample
   constant C_MAX_FRAMES        : positive := 16; -- more than any test case sends
   constant C_MAX_RECORDED_BITS : positive := 32; -- longer than any frame the tests send
   type t_recorded_bits is array (t_xy2_axis) of std_ulogic_vector(C_MAX_RECORDED_BITS - 1 downto 0);
@@ -161,6 +173,7 @@ architecture func of xy2_bfm_tb is
     gap_bits       : natural;          -- samples with SYNC low between the end of the previous frame and this one
     num_bits       : natural;          -- samples in the frame
     bits           : t_recorded_bits;  -- per axis channel, the last sample rightmost
+    status_bits    : t_recorded_bits;  -- per status line, sampled on the rising edge after each forward sample
   end record;
   type t_frame_array is array (natural range <>) of t_frame;
 
@@ -189,11 +202,13 @@ begin
 
   --------------------------------------------------------------------------------------------------------------------------------
   -- PROCESS: p_recorder
-  -- Samples SYNC and the channels on each falling SENDCK edge and stores each frame. Decodes nothing.
+  -- Samples SYNC and the channels on each falling SENDCK edge and the status lines on each rising edge, and stores
+  -- each frame. Decodes nothing.
   --------------------------------------------------------------------------------------------------------------------------------
   p_recorder : process is
     variable v_frame    : t_frame;
     variable v_in_frame : boolean := false;
+    variable v_ending   : boolean := false; -- the sample with SYNC low has been taken
     variable v_low_bits : natural := 0;
     variable v_count    : natural := 0;
 
@@ -204,31 +219,58 @@ begin
       v_frame.bits(AXIS_Z) := v_frame.bits(AXIS_Z)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.channel_z;
       v_frame.num_bits     := v_frame.num_bits + 1;
     end procedure append_sample;
+
+    procedure append_status_sample is
+    begin
+      v_frame.status_bits(AXIS_X) := v_frame.status_bits(AXIS_X)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.x_stat;
+      v_frame.status_bits(AXIS_Y) := v_frame.status_bits(AXIS_Y)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.y_stat;
+      v_frame.status_bits(AXIS_Z) := v_frame.status_bits(AXIS_Z)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.z_stat;
+    end procedure append_status_sample;
   begin
-    wait until falling_edge(xy2_if.sendck);
-    if xy2_if.sync = '1' then
+    wait until rising_edge(xy2_if.sendck) or falling_edge(xy2_if.sendck);
+    if rising_edge(xy2_if.sendck) then
+      if v_in_frame then
+        append_status_sample;
+      end if;
+      if v_ending then
+        check_value(v_count < C_MAX_FRAMES, TB_FAILURE, "Recorder: more frames than C_MAX_FRAMES", C_SCOPE, ID_NEVER);
+        frames(v_count) <= v_frame;
+        v_count         := v_count + 1;
+        num_frames      <= v_count;
+        v_in_frame      := false;
+        v_ending        := false;
+        v_low_bits      := 0;
+      end if;
+    elsif xy2_if.sync = '1' then
       if not v_in_frame then
         v_in_frame := true;
         v_frame    := (sync_rise_time => now - xy2_if.sync'last_event,
                        sync_high_bits => 0,
                        gap_bits       => v_low_bits,
                        num_bits       => 0,
-                       bits           => (others => (others => '0')));
+                       bits           => (others => (others => '0')),
+                       status_bits    => (others => (others => '0')));
       end if;
       v_frame.sync_high_bits := v_frame.sync_high_bits + 1;
       append_sample;
     elsif v_in_frame then
       append_sample;
-      check_value(v_count < C_MAX_FRAMES, TB_FAILURE, "Recorder: more frames than C_MAX_FRAMES", C_SCOPE, ID_NEVER);
-      frames(v_count) <= v_frame;
-      v_count         := v_count + 1;
-      num_frames      <= v_count;
-      v_in_frame      := false;
-      v_low_bits      := 0;
+      v_ending := true;
     else
       v_low_bits := v_low_bits + 1;
     end if;
   end process p_recorder;
+
+  --------------------------------------------------------------------------------------------------------------------------------
+  -- PROCESS: p_status_edge_check
+  -- The status lines change only on falling SENDCK edges, half a bit period after the forward bit
+  --------------------------------------------------------------------------------------------------------------------------------
+  p_status_edge_check : process is
+  begin
+    wait on xy2_if.x_stat, xy2_if.y_stat, xy2_if.z_stat;
+    check_value(to_x01(xy2_if.sendck) = '0' and xy2_if.sendck'last_event = 0 ns, ERROR,
+                "Status lines change only on falling SENDCK edges", C_SCOPE, ID_NEVER);
+  end process p_status_edge_check;
 
   --------------------------------------------------------------------------------------------------------------------------------
   -- PROCESS: p_controller
@@ -238,6 +280,8 @@ begin
     variable v_config : t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT;
     variable v_frames : natural;
     variable v_word   : t_xy2_word;
+    variable v_status : t_xy2_received_axis_words;
+    variable v_period : time;
 
     -- The wait lets the '1' that await_barrier assigns on leaving reach the signal first. Without it, two barriers in
     -- one time step leave global_barrier at '0': no event, both processes would wait for the timeout.
@@ -293,6 +337,42 @@ begin
       check_value(frames(idx).bits(AXIS_X)(sync_high downto 0), x_bits, MATCH_EXACT, ERROR,
                   msg & ": line bits of X", C_SCOPE, msg_id => ID_NEVER);
     end procedure check_frame_length;
+
+    procedure transmit_and_receive_status(constant words : in t_xy2_axis_words; constant msg : in string) is
+    begin
+      xy2_controller_transmit_and_receive_status(words, v_status, msg, xy2_if, C_SCOPE, shared_msg_id_panel, v_config);
+    end procedure transmit_and_receive_status;
+
+    -- The status returned by the last transmit_and_receive_status: the expected words, NO_WORD beyond the axes in use
+    procedure check_status(
+      constant expected : in t_xy2_axis_words;
+      constant msg      : in string
+    ) is
+    begin
+      for axis in t_xy2_axis loop
+        check_value(v_status(axis).word = expected(axis), ERROR, msg & ", status " & to_string(axis) & ": expected " &
+                    to_string(expected(axis)) & ", received " & to_string(v_status(axis).word), C_SCOPE, ID_NEVER);
+      end loop;
+    end procedure check_status;
+
+    -- The status lines in recorded frame idx carry the expected status words; lines of NO_WORD axes stay 'Z'
+    procedure check_frame_status(
+      constant idx      : in natural;
+      constant expected : in t_xy2_axis_words;
+      constant msg      : in string
+    ) is
+      variable v_expected : t_line_bits;
+    begin
+      await_frames(idx + 1);
+      for axis in t_xy2_axis loop
+        v_expected := expected(axis).value;
+        if expected(axis).word_type = NO_WORD then
+          v_expected := (others => 'Z');
+        end if;
+        check_value(frames(idx).status_bits(axis)(C_WORD_LINE_BITS - 1 downto 0), v_expected, MATCH_EXACT, ERROR,
+                    msg & ": status line bits of " & to_string(axis), C_SCOPE, msg_id => ID_NEVER);
+      end loop;
+    end procedure check_frame_status;
 
     -- One transmit with error injection; the config is set back afterwards
     procedure transmit_with(
@@ -512,6 +592,91 @@ begin
       check_frame(5, C_SLOT_A_BITS, "slot after SYNC 21");
       barrier("end");
       check_alerts("sync_length_error_injection");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "status_transfer" then
+      log(ID_LOG_HDR, "Status disabled: the scan head drives nothing", C_SCOPE);
+      barrier("status disabled");
+      transmit(C_SLOT_A, "status disabled");
+      check_frame(0, C_SLOT_A_BITS, "status disabled");
+      check_frame_status(0, (others => C_XY2_NO_WORD), "status disabled");
+      v_frames := num_frames;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      transmit_and_receive_status(C_SLOT_A, "status disabled");
+      check_alerts("transmit and receive status with status disabled");
+      wait for C_FRAME_WAIT;
+      check_value(num_frames, v_frames, ERROR, "Nothing sent with status disabled", C_SCOPE, ID_NEVER);
+
+      log(ID_LOG_HDR, "2 axes: the status of the same frame, back to back", C_SCOPE);
+      v_config.status_enabled := true;
+      barrier("2 axes");
+      transmit_and_receive_status(C_SLOT_A, "2 axes, first slot");
+      check_status(C_STATUS_A, "2 axes, first slot");
+      transmit_and_receive_status(C_SLOT_B, "2 axes, second slot");
+      check_status(C_STATUS_B, "2 axes, second slot");
+      check_frame(1, C_SLOT_A_BITS, "2 axes, first slot");
+      check_frame_status(1, C_STATUS_A, "2 axes, first slot");
+      check_frame_status(2, C_STATUS_B, "2 axes, second slot");
+      check_value(frames(2).sync_rise_time - frames(1).sync_rise_time, C_SLOT_TIME, ERROR,
+                  "Back to back after transmit and receive status", C_SCOPE, ID_NEVER);
+
+      log(ID_LOG_HDR, "3 axes", C_SCOPE);
+      v_config.num_axes := 3;
+      barrier("3 axes");
+      transmit_and_receive_status(C_WORD_TYPES_3_AXES, "3 axes");
+      check_status(C_STATUS_3_AXES, "3 axes");
+      check_frame(3, C_WORD_TYPES_3_AXES_BITS, "3 axes");
+      check_frame_status(3, C_STATUS_3_AXES, "3 axes");
+
+      log(ID_LOG_HDR, "Status in frames with a wrong SYNC length", C_SCOPE);
+      barrier("SYNC length");
+      transmit_with(C_WORD_TYPES_3_AXES, sync_high_for(18), "SYNC 18");
+      transmit_with(C_WORD_TYPES_3_AXES, sync_high_for(21), "SYNC 21");
+      await_frames(6);
+      -- SYNC 18: cut off before bit 0
+      check_value(frames(4).status_bits(AXIS_X)(18 downto 0), C_STATUS_3_AXES(AXIS_X).value(C_WORD_LINE_BITS - 1 downto 1),
+                  MATCH_EXACT, ERROR, "SYNC 18: status bits 19..1", C_SCOPE, msg_id => ID_NEVER);
+      -- SYNC 21: the status word followed by two '0' bits
+      check_value(frames(5).status_bits(AXIS_X)(21 downto 0), C_STATUS_3_AXES(AXIS_X).value & "00",
+                  MATCH_EXACT, ERROR, "SYNC 21: status bits 19..0, then '0'", C_SCOPE, msg_id => ID_NEVER);
+      v_frames := num_frames;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      v_config.error_injection := sync_high_for(18);
+      transmit_and_receive_status(C_WORD_TYPES_3_AXES, "SYNC 18");
+      v_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      check_alerts("transmit and receive status with SYNC 18");
+      wait for C_FRAME_WAIT;
+      check_value(num_frames, v_frames, ERROR, "Nothing sent with a SYNC length error", C_SCOPE, ID_NEVER);
+      barrier("default status not RAW");
+      barrier("end");
+      check_alerts("status_transfer");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "clock_rates" then
+      v_config.num_axes       := 3;
+      v_config.status_enabled := true;
+      for i in C_CLOCK_RATES'range loop
+        v_period                 := C_CLOCK_RATES(i);
+        log(ID_LOG_HDR, "Clock period " & to_string(v_period, ns), C_SCOPE);
+        clock_period             <= v_period;
+        clock_high_time          <= v_period / 2;
+        v_config.clock_period    := v_period;
+        v_config.clock_high_time := v_period / 2;
+        -- let the clock run at the new period before the scan head measures it
+        wait for 2 * C_CLOCK_PERIOD;
+        barrier("clock period " & to_string(v_period, ns));
+        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "first slot");
+        check_status(C_STATUS_3_AXES, "first slot at " & to_string(v_period, ns));
+        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "second slot");
+        check_status(C_STATUS_3_AXES, "second slot at " & to_string(v_period, ns));
+        check_frame(2 * i, C_WORD_TYPES_3_AXES_BITS, "first slot at " & to_string(v_period, ns));
+        check_frame_status(2 * i, C_STATUS_3_AXES, "first slot at " & to_string(v_period, ns));
+        await_frames(2 * i + 2);
+        check_value(frames(2 * i + 1).sync_rise_time - frames(2 * i).sync_rise_time, C_BITS_PER_SLOT * v_period, ERROR,
+                    "Back to back at " & to_string(v_period, ns), C_SCOPE, ID_NEVER);
+      end loop;
+      barrier("end");
+      check_alerts("clock_rates");
 
     --============================================================================================================================
     else
@@ -774,6 +939,56 @@ begin
       receive("next slot");
       check_received(C_SLOT_A, "slot after SYNC 21");
       check_alerts("SYNC high for 21 bit periods");
+      barrier("end");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "status_transfer" then
+      barrier("status disabled");
+      receive("status disabled");
+      check_received(C_SLOT_A, "status disabled");
+      v_config.status_enabled := true;
+      v_config.default_status := C_STATUS_A;
+      barrier("2 axes");
+      receive("2 axes, first slot");
+      check_received(C_SLOT_A, "2 axes, first slot");
+      -- the next frame starts one bit period later
+      v_config.default_status := C_STATUS_B;
+      receive("2 axes, second slot");
+      check_received(C_SLOT_B, "2 axes, second slot");
+      v_config.num_axes       := 3;
+      v_config.default_status := C_STATUS_3_AXES;
+      barrier("3 axes");
+      receive("3 axes");
+      check_received(C_WORD_TYPES_3_AXES, "3 axes");
+      barrier("SYNC length");
+      increment_expected_alerts_and_stop_limit(ERROR, 2); -- one framing alert per frame
+      receive("SYNC 18");
+      receive("SYNC 21");
+      check_alerts("SYNC length");
+      barrier("default status not RAW");
+      v_config.default_status(AXIS_Y) := xy2_position_16(x"0001");
+      v_start := now;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      receive("default status not RAW");
+      check_value(now, v_start, ERROR, "Receive returns at once with an invalid default status", C_SCOPE, ID_NEVER);
+      check_alerts("default status not RAW");
+      barrier("end");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "clock_rates" then
+      v_config.num_axes       := 3;
+      v_config.status_enabled := true;
+      v_config.default_status := C_STATUS_3_AXES;
+      for i in C_CLOCK_RATES'range loop
+        v_config.clock_period := C_CLOCK_RATES(i);
+        -- at 10 MHz with 50 % duty cycle the data is stable for only half a period after the sampling edge
+        v_config.hold_time    := minimum(C_XY2_BFM_CONFIG_DEFAULT.hold_time, C_CLOCK_RATES(i) / 2);
+        barrier("clock period " & to_string(C_CLOCK_RATES(i), ns));
+        for slot in 1 to 2 loop
+          receive("slot " & to_string(slot) & " at " & to_string(C_CLOCK_RATES(i), ns));
+          check_received(C_WORD_TYPES_3_AXES, "slot " & to_string(slot) & " at " & to_string(C_CLOCK_RATES(i), ns));
+        end loop;
+      end loop;
       barrier("end");
 
     end if;
