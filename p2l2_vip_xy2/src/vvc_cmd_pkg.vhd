@@ -24,6 +24,7 @@ context uvvm_util.uvvm_util_context;
 library uvvm_vvc_framework;
 use uvvm_vvc_framework.ti_vvc_framework_support_pkg.all;
 
+use work.xy2_bfm_pkg.all;
 use work.transaction_pkg.all;
 
 --==========================================================================================
@@ -38,12 +39,8 @@ package vvc_cmd_pkg is
   --==========================================================================================
   type t_vvc_cmd_record is record
     -- VVC dedicated fields
-    --<USER_INPUT> Insert all data types needed to transport data to the BFM here.
-    -- This includes data field, address field, constraints (e.g. timeout), etc.
-    -- Example:
-    -- data                      : std_logic_vector(C_VVC_CMD_DATA_MAX_LENGTH-1 downto 0);
-    -- max_receptions            : integer;
-    -- timeout                   : time;
+    words                     : t_xy2_axis_words; -- transmit: words to send; expect: expected words
+    max_receptions            : natural;
     -- Common VVC fields  (Used by td_vvc_framework_common_methods_pkg procedures, and thus mandatory)
     operation                 : t_operation;
     proc_call                 : string(1 to C_VVC_CMD_STRING_MAX_LENGTH);
@@ -63,11 +60,8 @@ package vvc_cmd_pkg is
 
   constant C_VVC_CMD_DEFAULT : t_vvc_cmd_record := (
     -- VVC dedicated fields
-    --<USER_INPUT> Set the fields you added to the t_vvc_cmd_record above to their default value here
-    -- Example:
-    -- data                      => (others => '0'),
-    -- max_receptions            => 1,
-    -- timeout                   => 0 ns,
+    words                     => (others => C_XY2_NO_WORD),
+    max_receptions            => 1,
     -- Common VVC fields
     operation                 => NO_OPERATION,
     proc_call                 => (others => NUL),
@@ -100,7 +94,7 @@ package vvc_cmd_pkg is
   -- - t_vvc_result includes the return value of the procedure in the BFM. It can also
   --   be defined as a record if multiple values shall be transported from the BFM
   --==========================================================================================
-  subtype  t_vvc_result is std_logic_vector(C_VVC_CMD_DATA_MAX_LENGTH - 1 downto 0);
+  subtype t_vvc_result is t_xy2_received_axis_words;
 
   type t_vvc_result_queue_element is record
     cmd_idx       : natural;   -- from UVVM handshake mechanism
@@ -127,25 +121,7 @@ package vvc_cmd_pkg is
   --==========================================================================================
   shared variable shared_vvc_last_received_cmd_idx : t_last_received_cmd_idx(t_channel'left to t_channel'right, 0 to C_VVC_MAX_INSTANCE_NUM - 1) := (others => (others => -1));
 
-  --==========================================================================================
-  -- Procedures
-  --==========================================================================================
-  --function to_string (
-  --  result : t_vvc_result
-  --) return string;
+  -- to_string of a result, for the packages that see this package but not the BFM package
+  alias to_string is work.xy2_bfm_pkg.to_string[t_xy2_received_axis_words return string];
 
 end package vvc_cmd_pkg;
-
-package body vvc_cmd_pkg is
-
-  -- Custom to_string overload needed when result is of a record type
-  --function to_string (
-  --  result : t_vvc_result
-  --) return string is
-  --begin
-  --  <USER_INPUT> Set the record fields from the t_vvc_result here
-  --   Example:
-  --   return to_string(result.data_array'length) & " Words";
-  --end function to_string;
-
-end package body vvc_cmd_pkg;

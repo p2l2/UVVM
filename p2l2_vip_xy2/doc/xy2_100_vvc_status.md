@@ -2,12 +2,12 @@
 
 Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in-tree.
 
-## Current state (2026-12-02)
+## Current state (2026-12-03)
 
 | Field | Value |
 |-------|-------|
-| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 4: BFM timing checks |
-| Next step | Stage 5.3 – Increment 4: BFM timing checks: **boundary, waiting for the user** (report 3.5; NVC 18/18 PASS, 19 mutations detected; D-65 taken by Claude, for review); then Increment 5a: VVC basics and SENDCK |
+| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 5a: VVC basics and SENDCK |
+| Next step | Stage 5.3 – Increment 5a: VVC basics and SENDCK: **boundary, waiting for the user** (report 3.6; NVC 20/20 PASS, 23 mutations detected; D-66, D-67, D-68 approved); then Increment 5b: VVC continuous stream |
 | Commit policy | The user commits all files; Claude never commits (stated 2026-12-01) |
 | Special request | Keep skill-improvement notes for a retrospective in memory `xy2-100-skill-retro.md` throughout the run |
 
@@ -16,7 +16,7 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 | Field | Value |
 |-------|-------|
 | Checkout / Git root | `/home/rhintersteininger/Repositories/p2l2/UVVM` (`origin git@github.com:p2l2/UVVM.git`) |
-| Branch / HEAD | `p2l2_vip_xy2` @ `36acbe82` (user commit of increment 3, matches the tested state in `evidence/increment_3/`; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
+| Branch / HEAD | `p2l2_vip_xy2` @ `a9fde8c0` (user commit of increment 4, matches the tested state in `evidence/increment_4/`; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
 | UVVM version | `versions.txt`: uvvm_util v2.22.0, uvvm_vvc_framework v2.12.16; `CHANGES.TXT` v2 2026.10.27 |
 | VIP dir / library | `p2l2_vip_xy2/`, library `p2l2_vip_xy2`, VVC name `xy2` (renamed from `p2l2_vip_xy2_100` on 2026-12-01; workflow files keep the `xy2_100_` prefix) |
 | `<doc_dir>` | `p2l2_vip_xy2/doc/` — workflow documents are committed and shipped |
@@ -43,14 +43,15 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | Artifact | Path | Revision / status |
 |----------|------|-------------------|
 | Protocol spec | `xy2_100_spec.md` | 0.5, APPROVED 2026-12-01 (sources S1–S6, no open assumptions) |
-| Design | `xy2_100_vvc_design.md` | 0.19 (D-65 pending review), Phases 2–4 APPROVED; increment split, config corrections, Q-17…Q-21, D-58…D-64 approved (REQ-001…033, D-1…D-64, 30 test cases, 9 increments); no open questions |
-| Findings log | `xy2_100_vvc_findings.md` | F-001…F-029 |
-| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.7, sections 1–3 (increments 1–4: NVC PASS, 18 test cases) |
+| Design | `xy2_100_vvc_design.md` | 0.21, Phases 2–4 APPROVED; increment split, config corrections, Q-17…Q-22, D-58…D-68 approved (REQ-001…033, D-1…D-68, 30 test cases, 9 increments); no open questions |
+| Findings log | `xy2_100_vvc_findings.md` | F-001…F-030 |
+| Implementation report | `xy2_100_vvc_implementation_report.md` | 0.9, sections 1–3 (increments 1–5a: NVC PASS, 20 test cases) |
 | Skeleton evidence | `evidence/stage5_1_generator/` | untouched generator output, answers, NVC compile log (PASS) |
 | Stage 5.2 evidence | `evidence/stage5_2/` | NVC regression log, tested state (HEAD `60db1397` + uncommitted files) |
 | Increment 1 evidence | `evidence/increment_1/` | NVC regression log, tested state, one mutation log |
 | Increment 2 evidence | `evidence/increment_2/` | NVC regression log, tested state, 5 mutation logs, `mutate.py` |
 | Increment 4 evidence | `evidence/increment_4/` | NVC regression log, tested state (HEAD `36acbe82` + uncommitted files), 19 mutation logs, `mutate.py`, `run_mutations.sh` |
+| Increment 5a evidence | `evidence/increment_5a/` | NVC regression log, tested state (HEAD `a9fde8c0` + uncommitted files), 23 mutation logs, `mutation_summary.txt`, `mutate.py`, `run_mutations.sh` |
 | Increment 3 evidence | `evidence/increment_3/` | NVC regression log, tested state (HEAD `02d10567` + uncommitted files), 6 mutation logs, `mutate.py`, `run_mutations.sh` |
 
 ## Approvals
@@ -62,7 +63,7 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | 2 – VVC features | APPROVED 2026-12-01 (design rev 0.5, 29 features) |
 | 3 – VVC architecture | APPROVED 2026-12-02 (design rev 0.8, incl. feature changes U-12, REQ-011/015/017/019/027, new REQ-033) |
 | 4 – Testbench architecture | APPROVED 2026-12-02 (design rev 0.10; Q-16 a) |
-| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increments 1–3 APPROVED 2026-12-02 (D-58…D-64; committed as `d649fb24`, `02d10567`, `36acbe82`) |
+| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increments 1–4 APPROVED 2026-12-02 (D-58…D-65; committed as `d649fb24`, `02d10567`, `36acbe82`, `a9fde8c0`) |
 
 ## Open items
 

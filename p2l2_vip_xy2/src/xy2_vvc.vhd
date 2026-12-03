@@ -35,7 +35,6 @@ use work.td_vvc_entity_support_pkg.all;
 use work.td_cmd_queue_pkg.all;
 use work.td_result_queue_pkg.all;
 use work.transaction_pkg.all;
-use work.vvc_sb_support_pkg.all;
 
 --==========================================================================================
 --==========================================================================================
@@ -80,6 +79,42 @@ architecture behave of xy2_vvc is
   -- Transaction info
   alias vvc_transaction_info_trigger        : std_logic           is global_xy2_vvc_transaction_trigger(GC_INSTANCE_IDX);
   alias vvc_transaction_info                : t_transaction_group is shared_xy2_vvc_transaction_info(GC_INSTANCE_IDX);
+
+  -- SENDCK needs a high and a low phase
+  function is_valid_clock(
+    constant clock_period    : time;
+    constant clock_high_time : time
+  ) return boolean is
+  begin
+    return clock_high_time > 0 ns and clock_high_time < clock_period;
+  end function;
+
+  function clock_to_string(
+    constant clock_period    : time;
+    constant clock_high_time : time
+  ) return string is
+  begin
+    return "clock_period = " & to_string(clock_period, ns) & ", clock_high_time = " & to_string(clock_high_time, ns);
+  end function;
+
+  -- Type and value of each received word, as compared by expect and the scoreboard
+  function to_axis_words(
+    constant received : t_xy2_received_axis_words
+  ) return t_xy2_axis_words is
+    variable v_words : t_xy2_axis_words;
+  begin
+    for axis in received'range loop
+      v_words(axis) := received(axis).word;
+    end loop;
+    return v_words;
+  end function;
+
+  function other_role_msg(
+    constant proc_call : string
+  ) return string is
+  begin
+    return to_string(proc_call) & " is not available in a VVC with GC_ROLE = " & to_upper(to_string(GC_ROLE));
+  end function;
 
 begin
 
@@ -193,21 +228,26 @@ begin
   p_cmd_executor : process is
     constant C_EXECUTOR_ID                            : natural := 0;
     variable v_cmd                                    : t_vvc_cmd_record;
-    -- variable v_result                              : t_vvc_result; -- See vvc_cmd_pkg
-    variable v_timestamp_start_of_current_bfm_access  : time    := 0 ns;
-    variable v_timestamp_start_of_last_bfm_access     : time    := 0 ns;
-    variable v_timestamp_end_of_last_bfm_access       : time    := 0 ns;
-    variable v_command_is_bfm_access                  : boolean := false;
-    variable v_prev_command_was_bfm_access            : boolean := false;
+    variable v_result                                 : t_vvc_result;
     variable v_msg_id_panel                           : t_msg_id_panel;
-    -- variable v_normalised_addr    : unsigned(GC_ADDR_WIDTH-1 downto 0) := (others => '0');
-    -- variable v_normalised_data    : std_logic_vector(GC_DATA_WIDTH-1 downto 0) := (others => '0');
 
   begin
 
     -- 0. Initialize the process prior to first command
     -------------------------------------------------------------------------
     work.td_vvc_entity_support_pkg.initialize_executor(terminate_current_cmd);
+
+    -- The generics decide which lines the VVC drives
+    vvc_config.bfm_config.num_axes       := GC_NUM_AXES;
+    vvc_config.bfm_config.status_enabled := GC_STATUS_ENABLED;
+    if GC_ROLE = CONTROLLER then
+      xy2_vvc_if.sync      <= '0';
+      xy2_vvc_if.channel_x <= '0';
+      xy2_vvc_if.channel_y <= '0';
+      if GC_NUM_AXES > t_xy2_axis'pos(AXIS_Z) then
+        xy2_vvc_if.channel_z <= '0';
+      end if;
+    end if;
 
     -- Setup XY2 scoreboard
     xy2_vvc_sb.set_scope("XY2_VVC_SB");
@@ -233,27 +273,12 @@ begin
       -- msg_id_panel in this VVC's config. This is to correctly handle the logging when using Hierarchical-VVCs.
       v_msg_id_panel := get_msg_id_panel(v_cmd, vvc_config);
 
-      -- Check if command is a BFM access
-      v_prev_command_was_bfm_access := v_command_is_bfm_access; -- save for inter_bfm_delay
-      --<USER_INPUT> Replace this if statement with a check of the current v_cmd.operation, in order to set v_cmd_is_bfm_access to true if this is a BFM access command
-      -- Example:
-      -- if v_cmd.operation = WRITE or v_cmd.operation = READ or v_cmd.operation = CHECK or v_cmd.operation = POLL_UNTIL then
-      if true then  -- Replace this line with actual check
-        v_command_is_bfm_access := true;
-      else
-        v_command_is_bfm_access := false;
-      end if;
-
-      -- Insert delay if needed
-      work.td_vvc_entity_support_pkg.insert_inter_bfm_delay_if_requested(vvc_config                         => vvc_config,
-                                                                         command_is_bfm_access              => v_prev_command_was_bfm_access,
-                                                                         timestamp_start_of_last_bfm_access => v_timestamp_start_of_last_bfm_access,
-                                                                         timestamp_end_of_last_bfm_access   => v_timestamp_end_of_last_bfm_access,
-                                                                         scope                              => C_SCOPE,
-                                                                         msg_id_panel                       => v_msg_id_panel);
-
-      if v_command_is_bfm_access then
-        v_timestamp_start_of_current_bfm_access := now;
+      if vvc_config.bfm_config.num_axes /= GC_NUM_AXES or vvc_config.bfm_config.status_enabled /= GC_STATUS_ENABLED then
+        alert(TB_ERROR, "bfm_config.num_axes and bfm_config.status_enabled are set by GC_NUM_AXES and GC_STATUS_ENABLED and " &
+              "cannot change at run time; the VVC keeps num_axes = " & to_string(GC_NUM_AXES) & ", status_enabled = " &
+              to_string(GC_STATUS_ENABLED), C_SCOPE);
+        vvc_config.bfm_config.num_axes       := GC_NUM_AXES;
+        vvc_config.bfm_config.status_enabled := GC_STATUS_ENABLED;
       end if;
 
       -- 2. Execute the fetched command
@@ -263,55 +288,59 @@ begin
         -- VVC dedicated operations
         --===================================
 
-        --<USER_INPUT>: Insert BFM procedure calls here
-        -- Example:
-        --   when WRITE =>
-        --     -- Set vvc transaction info
-        --     set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+        when CONTROLLER_TRANSMIT =>
+          if GC_ROLE = CONTROLLER then
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            xy2_controller_transmit(words        => v_cmd.words,
+                                    msg          => format_msg(v_cmd),
+                                    xy2_if       => xy2_vvc_if,
+                                    scope        => C_SCOPE,
+                                    msg_id_panel => v_msg_id_panel,
+                                    config       => vvc_config.bfm_config);
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
+          else
+            alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+          end if;
 
-        --     v_normalised_addr := normalize_and_check(v_cmd.addr, v_normalised_addr, ALLOW_WIDER_NARROWER, "addr", "shared_vvc_cmd.addr", "xy2_write() called with too wide address. " & v_cmd.msg);
-        --     v_normalised_data := normalize_and_check(v_cmd.data, v_normalised_data, ALLOW_WIDER_NARROWER, "data", "shared_vvc_cmd.data", "xy2_write() called with too wide data. " & v_cmd.msg);
-        --     -- Call the corresponding procedure in the BFM package.
-        --     xy2_write(addr_value    => v_normalised_addr,
-        --               data_value    => v_normalised_data,
-        --               msg           => format_msg(v_cmd),
-        --               clk           => clk,
-        --               xy2_if        => xy2_vvc_if,
-        --               scope         => C_SCOPE,
-        --               msg_id_panel  => v_msg_id_panel,
-        --               config        => vvc_config.bfm_config);
+        when SCAN_HEAD_RECEIVE =>
+          if GC_ROLE = SCAN_HEAD then
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            xy2_scan_head_receive(words          => v_result,
+                                  msg            => format_msg(v_cmd),
+                                  xy2_if         => xy2_vvc_if,
+                                  terminate_loop => terminate_current_cmd.is_active,
+                                  scope          => C_SCOPE,
+                                  msg_id_panel   => v_msg_id_panel,
+                                  config         => vvc_config.bfm_config);
+            if v_cmd.data_routing = TO_SB then
+              xy2_vvc_sb.check_received(GC_INSTANCE_IDX, to_axis_words(v_result));
+            else
+              work.td_vvc_entity_support_pkg.store_result(result_queue => result_queue,
+                                                          cmd_idx      => v_cmd.cmd_idx,
+                                                          result       => v_result);
+            end if;
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, v_result, COMPLETED, C_SCOPE);
+          else
+            alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+          end if;
 
-        --     -- Update vvc transaction info
-        --     set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
-
-        --  -- If the result from the BFM call is to be stored, e.g. in a read call, use the additional procedure illustrated in this read example
-        --   when READ =>
-        --     -- Set vvc_transaction_info
-        --     set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
-
-        --     v_normalised_addr := normalize_and_check(v_cmd.addr, v_normalised_addr, ALLOW_WIDER_NARROWER, "addr", "shared_vvc_cmd.addr", "xy2_write() called with too wide address. " & v_cmd.msg);
-        --     -- Call the corresponding procedure in the BFM package.
-        --     xy2_read(addr_value    => v_normalised_addr,
-        --              data_value    => v_result,
-        --              msg           => format_msg(v_cmd),
-        --              clk           => clk,
-        --              xy2_if        => xy2_vvc_if,
-        --              scope         => C_SCOPE,
-        --              msg_id_panel  => v_msg_id_panel,
-        --              config        => vvc_config.bfm_config);
-
-        --     -- Request SB check result
-        --     if v_cmd.data_routing = TO_SB then
-        --       -- call SB check_received
-        --       xy2_vvc_sb.check_received(GC_INSTANCE_IDX, pad_xy2_sb(v_result(GC_DATA_WIDTH-1 downto 0)));
-        --     else
-        --       -- Store the result
-        --       work.td_vvc_entity_support_pkg.store_result(result_queue => result_queue,
-        --                                                   cmd_idx      => v_cmd.cmd_idx,
-        --                                                   result       => v_result);
-        --     end if;
-        --     -- Update vvc transaction info
-        --     set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, v_result, COMPLETED, C_SCOPE);
+        when SCAN_HEAD_EXPECT =>
+          if GC_ROLE = SCAN_HEAD then
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            xy2_scan_head_expect(words_exp      => v_cmd.words,
+                                 msg            => format_msg(v_cmd),
+                                 xy2_if         => xy2_vvc_if,
+                                 terminate_loop => terminate_current_cmd.is_active,
+                                 max_receptions => v_cmd.max_receptions,
+                                 timeout        => v_cmd.timeout,
+                                 alert_level    => v_cmd.alert_level,
+                                 scope          => C_SCOPE,
+                                 msg_id_panel   => v_msg_id_panel,
+                                 config         => vvc_config.bfm_config);
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
+          else
+            alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+          end if;
 
         -- UVVM common operations
         --===================================
@@ -322,25 +351,17 @@ begin
             wait until terminate_current_cmd.is_active = '1' for v_cmd.delay;
           else
             -- Delay specified using integer
-            --<USER_INPUT> Uncomment if BFM has clock_period config
-            -- check_value(vvc_config.bfm_config.clock_period /= C_UNDEFINED_TIME, TB_ERROR, "Check that clock_period is configured when using insert_delay().",
-            --             C_SCOPE, ID_NEVER, v_msg_id_panel);
-            -- wait until terminate_current_cmd.is_active = '1' for v_cmd.gen_integer_array(0) * vvc_config.bfm_config.clock_period;
+            if vvc_config.bfm_config.clock_period > 0 ns then
+              wait until terminate_current_cmd.is_active = '1' for v_cmd.gen_integer_array(0) * vvc_config.bfm_config.clock_period;
+            else
+              alert(TB_ERROR, to_string(v_cmd.proc_call) & " with a number of cycles needs bfm_config.clock_period > 0 ns, is " &
+                    to_string(vvc_config.bfm_config.clock_period, ns) & "; no delay inserted", C_SCOPE);
+            end if;
           end if;
 
         when others =>
           tb_error("Unsupported local command received for execution: '" & to_string(v_cmd.operation) & "'", C_SCOPE);
       end case;
-
-      if v_command_is_bfm_access then
-        v_timestamp_end_of_last_bfm_access   := now;
-        v_timestamp_start_of_last_bfm_access := v_timestamp_start_of_current_bfm_access;
-        if ((vvc_config.inter_bfm_delay.delay_type = TIME_START2START) and
-           ((now - v_timestamp_start_of_current_bfm_access) > vvc_config.inter_bfm_delay.delay_in_time)) then
-          alert(vvc_config.inter_bfm_delay.inter_bfm_delay_violation_severity, "BFM access exceeded specified start-to-start inter-bfm delay, " &
-                to_string(vvc_config.inter_bfm_delay.delay_in_time) & ".", C_SCOPE);
-        end if;
-      end if;
 
       -- Reset terminate flag if any occurred
       if (terminate_current_cmd.is_active = '1') then
@@ -362,6 +383,51 @@ begin
   -- - Handles the termination request record (sets and resets terminate flag on request)
   --==========================================================================================
   cmd_terminator : uvvm_vvc_framework.ti_vvc_framework_support_pkg.flag_handler(terminate_current_cmd);  -- flag: is_active, set, reset
+  --==========================================================================================
+
+  --==========================================================================================
+  -- SENDCK generator (controller role)
+  -- - Runs from time 0, '0' first. The first low phase uses GC_XY2_CONFIG; at every rising edge clock_period and
+  --   clock_high_time are read from the VVC configuration, so a change applies from the next rising edge.
+  -- - An invalid pair raises TB_ERROR once, and the last valid values stay.
+  --==========================================================================================
+  g_sendck : if GC_ROLE = CONTROLLER generate
+    p_sendck : process is
+      variable v_clock_period             : time := GC_XY2_CONFIG.clock_period;
+      variable v_clock_high_time          : time := GC_XY2_CONFIG.clock_high_time;
+      variable v_rejected_clock_period    : time := 0 ns;  -- last invalid pair, reported once
+      variable v_rejected_clock_high_time : time := 0 ns;
+    begin
+      xy2_vvc_if.sendck <= '0';
+      if not is_valid_clock(v_clock_period, v_clock_high_time) then
+        alert(TB_ERROR, "Invalid SENDCK configuration in GC_XY2_CONFIG: " & clock_to_string(v_clock_period, v_clock_high_time) &
+              "; using " & clock_to_string(C_XY2_BFM_CONFIG_DEFAULT.clock_period, C_XY2_BFM_CONFIG_DEFAULT.clock_high_time), C_SCOPE);
+        v_rejected_clock_period    := v_clock_period;
+        v_rejected_clock_high_time := v_clock_high_time;
+        v_clock_period             := C_XY2_BFM_CONFIG_DEFAULT.clock_period;
+        v_clock_high_time          := C_XY2_BFM_CONFIG_DEFAULT.clock_high_time;
+      end if;
+      loop
+        wait for v_clock_period - v_clock_high_time;
+        xy2_vvc_if.sendck <= '1';
+        if is_valid_clock(vvc_config.bfm_config.clock_period, vvc_config.bfm_config.clock_high_time) then
+          v_clock_period             := vvc_config.bfm_config.clock_period;
+          v_clock_high_time          := vvc_config.bfm_config.clock_high_time;
+          v_rejected_clock_period    := 0 ns;
+          v_rejected_clock_high_time := 0 ns;
+        elsif vvc_config.bfm_config.clock_period /= v_rejected_clock_period or
+              vvc_config.bfm_config.clock_high_time /= v_rejected_clock_high_time then
+          alert(TB_ERROR, "Invalid SENDCK configuration: " &
+                clock_to_string(vvc_config.bfm_config.clock_period, vvc_config.bfm_config.clock_high_time) &
+                "; keeping " & clock_to_string(v_clock_period, v_clock_high_time), C_SCOPE);
+          v_rejected_clock_period    := vvc_config.bfm_config.clock_period;
+          v_rejected_clock_high_time := vvc_config.bfm_config.clock_high_time;
+        end if;
+        wait for v_clock_high_time;
+        xy2_vvc_if.sendck <= '0';
+      end loop;
+    end process p_sendck;
+  end generate g_sendck;
   --==========================================================================================
 
 end architecture behave;

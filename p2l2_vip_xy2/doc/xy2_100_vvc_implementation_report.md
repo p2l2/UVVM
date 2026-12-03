@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.7 |
-| State | Stage 5.3 – Increment 4: BFM timing checks implemented; NVC regression PASS (18 test cases) |
-| Design | `xy2_100_vvc_design.md` rev 0.19 |
-| Base | `p2l2_vip_xy2` @ `36acbe82` (increments 1–3 committed) |
+| Revision | 0.9 |
+| State | Stage 5.3 – Increment 5a: VVC basics and SENDCK implemented; NVC regression PASS (20 test cases) |
+| Design | `xy2_100_vvc_design.md` rev 0.21 |
+| Base | `p2l2_vip_xy2` @ `a9fde8c0` (increments 1–4 committed) |
 
 ## 1. Skeleton
 
@@ -118,7 +118,11 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 
 | Feature | Implemented | Verified (NVC) | Test cases |
 |---------|-------------|----------------|------------|
-| REQ-001 Axes (2/3, unused axes) | increment 1 (BFM) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
+| REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
+| REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
+| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests) | partly | `transmit_and_receive`, `role_and_argument_errors` |
+| REQ-010 SENDCK from time 0 | increment 5a | yes | `sendck_generation` |
+| REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
 | REQ-013 Back to back (BFM part) | increment 1 | yes | `back_to_back_transmits` |
@@ -260,3 +264,39 @@ Mutations (scratch copies, `evidence/increment_4/mutate.py`, `run_mutations.sh`,
 Not detected, and removed: tracking the SYNC fall at the call in addition to every wake; the first wake records the same fall, so the call was redundant.
 
 Findings during the increment: F-027 (alert counting could be masked by the testbench's own failing checks), F-028 (time-0 edge and gaps between test steps), F-029 (a too long period never reaches the period check).
+
+### 3.6 Increment 5a – VVC basics and SENDCK
+
+**Source:**
+- `src/xy2_vvc.vhd`: executor operations `CONTROLLER_TRANSMIT`, `SCAN_HEAD_RECEIVE`, `SCAN_HEAD_EXPECT`, each calling the BFM with `vvc_config.bfm_config` and raising `TB_ERROR` in an instance of the other role. Receive stores the result in the result queue or, with `TO_SB`, sends type and value of each word to `xy2_vvc_sb`. At start the executor sets `num_axes`/`status_enabled` from the generics and, in the controller role, drives SYNC and the channels in use to `'0'`. A run-time change of those two fields raises `TB_ERROR` when the next command starts and is set back (D-67). `insert_delay` with a number of cycles uses `clock_period` and raises `TB_ERROR` without delay if it is not above 0 ns (D-68). The generator's inter-BFM delay handling is removed (D-54). New `g_sendck`/`p_sendck`: `'0'` at time 0, clock values read at every rising edge, an invalid pair reported once and the last valid values kept; an invalid pair in `GC_XY2_CONFIG` falls back to `C_XY2_BFM_CONFIG_DEFAULT` (D-66). Private helpers `is_valid_clock`, `clock_to_string`, `to_axis_words`, `other_role_msg`. The executor calls `set_global_vvc_transaction_info`, whose body and `t_base_transaction` are still the generated stubs (5 `USER_INPUT` markers left, increment 8).
+- `src/vvc_methods_pkg.vhd`: `xy2_controller_transmit`, `xy2_scan_head_receive`, `xy2_scan_head_expect` as in the API preview; package comment on role, SENDCK and the generics.
+- `src/vvc_cmd_pkg.vhd`: command fields `words`, `max_receptions`; `t_vvc_result` = `t_xy2_received_axis_words`; `to_string` alias to the BFM package.
+- `src/vvc_sb_pkg.vhd`: scoreboard element `t_xy2_axis_words` compared with `"="`; the generated `vvc_sb_support_pkg` (padding) is removed.
+- `src/transaction_pkg.vhd`: the three operations; the generated `C_VVC_CMD_DATA_MAX_LENGTH` is removed. `src/xy2_bfm_pkg.vhd`: generator markers removed.
+
+**Testbench** (`tb/maintenance_tb/xy2_vvc_tb.vhd`, three links in `xy2_vvc_th`):
+- `sendck_generation`: SENDCK `'0'` at time 0, the first low phase from the generic, a change at time 0 from the first rising edge, idle lines `'0'` (channel Z only with 3 axes), the configured period and high time without commands, a change during a word from the next rising edge, invalid pairs (high time equal to the period, 0 ns): one `TB_ERROR` each and the last valid values stay, then valid again.
+- `transmit_and_receive`: links A (2 axes) and B (3 axes), every word type and raw words, received with receive + `fetch_result` and with expect; expect mismatch alert; `max_receptions` and its own timeout passed to the BFM.
+- `role_and_argument_errors`: commands of the other role, words that do not fit `num_axes`, run-time change of `num_axes` and of `status_enabled`, `insert_delay` with a number of cycles at a 1 µs period (3 µs) and at 0 ns (`TB_ERROR`, no delay).
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 20 of 20 (`evidence/increment_5a/regression_nvc.log`, tested state `evidence/increment_5a/tested_state.txt`, HEAD `a9fde8c0` + uncommitted files) |
+
+Mutations (scratch copies, `evidence/increment_5a/mutate.py`, `run_mutations.sh`, one log each, summary in `mutation_summary.txt`): all 23 detected.
+
+| Mutation | Detected by |
+|----------|-------------|
+| SENDCK reads the configuration at the falling edge as well | `sendck_generation` |
+| Valid-clock check accepts a 0 ns high time / a high time equal to the period | `sendck_generation` |
+| Invalid pair reported at every period / used anyway | `sendck_generation` |
+| No role check in transmit / receive / expect (3 mutations) | `role_and_argument_errors` |
+| Generics not applied at start | `sendck_generation`, `transmit_and_receive`, `role_and_argument_errors` |
+| Run-time change not detected / only `num_axes` detected / not set back (3 mutations) | `role_and_argument_errors` |
+| SYNC not driven `'0'` before the first slot; channel Z driven with 2 axes | `sendck_generation` |
+| Receive result routing inverted (results go to the scoreboard, `fetch_result` finds none) | `transmit_and_receive`, `role_and_argument_errors` |
+| Expect ignores `alert_level` / `max_receptions` / its timeout (3 mutations) | `transmit_and_receive` |
+| `insert_delay` without the `clock_period` check / check allows 0 ns / default period used instead of the configured one (3 mutations) | `role_and_argument_errors` |
+| Transmit words / expected words not copied into the command | transmit: all three VVC test cases; expect: `transmit_and_receive` |
+
+Decisions in this increment: D-66 (SENDCK with an invalid pair) and D-67 (run-time change of `num_axes`/`status_enabled`), taken by Claude and approved by the user; D-68 (`clock_period` check in `insert_delay`, Q-22). Findings during the increment: F-030 (the template's `clock_period` check for `insert_delay` was dropped; found in the user's review).

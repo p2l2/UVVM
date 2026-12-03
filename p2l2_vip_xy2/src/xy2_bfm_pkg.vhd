@@ -295,8 +295,6 @@ package xy2_bfm_pkg is
     constant config         : in    t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT
   );
 
-  --<USER_INPUT> Insert BFM procedure declarations here, e.g. read and write operations
-
 end package xy2_bfm_pkg;
 
 --==========================================================================================
@@ -1306,7 +1304,5 @@ package body xy2_bfm_pkg is
       end if;
     end loop;
   end procedure xy2_scan_head_expect;
-
-  --<USER_INPUT> Insert BFM procedure implementation here.
 
 end package body xy2_bfm_pkg;

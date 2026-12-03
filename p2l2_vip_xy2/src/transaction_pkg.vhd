@@ -39,16 +39,14 @@ package transaction_pkg is
     FLUSH_COMMAND_QUEUE,
     FETCH_RESULT,
     INSERT_DELAY,
-    TERMINATE_CURRENT_COMMAND
+    TERMINATE_CURRENT_COMMAND,
     -- VVC local
-    --<USER_INPUT> Expand this type with enums for BFM procedures.
-    -- Example:
-    -- TRANSMIT, RECEIVE, EXPECT
+    CONTROLLER_TRANSMIT,
+    SCAN_HEAD_RECEIVE,
+    SCAN_HEAD_EXPECT
   );
 
   -- Constants for the maximum sizes to use in this VVC, set in adaptations_pkg
-  --<USER_INPUT> C_VVC_CMD_DATA_MAX_LENGTH is only used by the generated scoreboard element; remove it with the scoreboard
-  constant C_VVC_CMD_DATA_MAX_LENGTH : natural := 32;
   alias C_VVC_CMD_STRING_MAX_LENGTH is C_XY2_VVC_CMD_STRING_MAX_LENGTH;
   alias C_VVC_MAX_INSTANCE_NUM      is C_XY2_VVC_MAX_INSTANCE_NUM;
 

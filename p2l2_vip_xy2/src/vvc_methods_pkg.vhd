@@ -51,7 +51,7 @@ package vvc_methods_pkg is
   );
 
   type t_vvc_config is record
-    inter_bfm_delay                       : t_inter_bfm_delay; -- Minimum delay between BFM accesses from the VVC. If parameter delay_type is set to NO_DELAY, BFM accesses will be back to back, i.e. no delay.
+    inter_bfm_delay                       : t_inter_bfm_delay; -- Required by the VVC framework, not applicable to this VVC: transmits are back to back.
     cmd_queue_count_max                   : natural;           -- DEPRECATED: will be removed in v3. Use entity generic constants instead.
     cmd_queue_count_threshold             : natural;           -- DEPRECATED: will be removed in v3. Use entity generic constants instead.
     cmd_queue_count_threshold_severity    : t_alert_level;     -- DEPRECATED: will be removed in v3. Use entity generic constants instead.
@@ -102,30 +102,49 @@ package vvc_methods_pkg is
   --   actual BFM execution.
   --==========================================================================================
 
-  --<USER_INPUT> Please insert the VVC procedure declarations here
-  --Example with single VVC channel:
-  -- procedure xy2_write (
-  --   signal   VVCT                : inout t_vvc_target_record;
-  --   constant vvc_instance_idx    : in    integer;
-  --   constant addr                : in    unsigned;
-  --   constant data                : in    std_logic_vector;
-  --   constant msg                 : in    string;
-  --   constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
-  --   constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
-  -- );
+  -- Controller role: SENDCK runs from time 0 and the VVC reads clock_period and clock_high_time from bfm_config at
+  -- every rising edge (change both together). One bit period is one SENDCK period. A controller method on a
+  -- scan-head instance, or the reverse, raises TB_ERROR. num_axes and status_enabled come from the generics
+  -- GC_NUM_AXES and GC_STATUS_ENABLED; changing them in shared_xy2_vvc_config raises TB_ERROR.
 
-  --Example with multiple VVC channels:
-  -- procedure xy2_read (
-  --   signal   VVCT                : inout t_vvc_target_record;
-  --   constant vvc_instance_idx    : in    integer;
-  --   constant channel             : in    t_channel;
-  --   constant addr                : in    unsigned;
-  --   constant data                : in    std_logic_vector;
-  --   constant msg                 : in    string;
-  --   constant alert_level         : in    t_alert_level  := ERROR;
-  --   constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
-  --   constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
-  -- );
+  -- Transmits one word slot, starting at the next rising SENDCK edge; queued transmits are back to back. A RAW word is
+  -- sent as its 20 bits. NO_WORD on an axis within num_axes, or a word on an axis beyond it, raises TB_ERROR.
+  -- Completes when the scan head has sampled the last bit.
+  procedure xy2_controller_transmit(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words               : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
+  -- Scan-head role. Receives the first word slot whose bit 19 is sampled after the command starts. The protocol
+  -- checks of the BFM run while the command executes. data_routing: NA stores the received words in the result queue
+  -- (fetch_result), TO_SB sends them (type and value) to xy2_vvc_sb.
+  procedure xy2_scan_head_receive(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
+  -- Scan-head role. Receives word slots until one matches words_exp (type and value on the num_axes axes), skipping
+  -- up to max_receptions slots (0 = any number until the timeout); then an alert with alert_level. timeout:
+  -- C_UNDEFINED_TIME = bfm_config.timeout, 0 ns = no timeout.
+  procedure xy2_scan_head_expect(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words_exp           : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant max_receptions      : in    natural        := 1;
+    constant timeout             : in    time           := C_UNDEFINED_TIME;
+    constant alert_level         : in    t_alert_level  := ERROR;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
 
   --==========================================================================================
   -- Transaction info methods
@@ -161,66 +180,77 @@ package body vvc_methods_pkg is
   -- Methods dedicated to this VVC
   --==========================================================================================
 
-  --<USER_INPUT> Please insert the VVC procedure implementations here.
-  -- These procedures will be used to forward commands to the VVC executor, which will
-  -- call the corresponding BFM procedures.
-  -- Example using single channel:
-  -- procedure xy2_write(
-  --   signal   VVCT                : inout t_vvc_target_record;
-  --   constant vvc_instance_idx    : in    integer;
-  --   constant addr                : in    unsigned;
-  --   constant data                : in    std_logic_vector;
-  --   constant msg                 : in    string;
-  --   constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
-  --   constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
-  -- ) is
-  --   constant C_PROC_NAME : string := "xy2_write";
-  --   constant C_PROC_CALL : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx)  -- First part common for all
-  --            & ", " & to_string(addr, HEX, KEEP_LEADING_0, INCL_RADIX) & ", " & to_string(data, HEX, KEEP_LEADING_0, INCL_RADIX) & ")";
-  --   variable v_normalised_addr    : unsigned(C_VVC_CMD_ADDR_MAX_LENGTH-1 downto 0) :=
-  --            normalize_and_check(addr, shared_vvc_cmd.addr, ALLOW_WIDER_NARROWER, "addr", "shared_vvc_cmd.addr", C_PROC_CALL & " called with too wide addr. " & msg);
-  --   variable v_normalised_data    : std_logic_vector(C_VVC_CMD_DATA_MAX_LENGTH-1 downto 0) :=
-  --            normalize_and_check(data, shared_vvc_cmd.data, ALLOW_WIDER_NARROWER, "data", "shared_vvc_cmd.data", C_PROC_CALL & " called with too wide data. " & msg);
-  --   variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
-  -- begin
-  -- -- Create command by setting common global 'VVCT' signal record and dedicated VVC 'shared_vvc_cmd' record
-  -- -- locking semaphore in set_general_target_and_command_fields to gain exclusive right to VVCT and shared_vvc_cmd
-  -- -- semaphore gets unlocked in await_cmd_from_sequencer of the targeted VVC
-  --   set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, WRITE);
-  --   shared_vvc_cmd.addr                := v_normalised_addr;
-  --   shared_vvc_cmd.data                := v_normalised_data;
-  --   shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
-  --   if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
-  --     v_msg_id_panel := parent_msg_id_panel;
-  --   end if;
-  --   send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
-  -- end procedure;
+  procedure xy2_controller_transmit(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words               : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_controller_transmit";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    -- Create command by setting common global 'VVCT' signal record and dedicated VVC 'shared_vvc_cmd' record
+    -- locking semaphore in set_general_target_and_command_fields to gain exclusive right to VVCT and shared_vvc_cmd
+    -- semaphore gets unlocked in await_cmd_from_sequencer of the targeted VVC
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_TRANSMIT);
+    shared_vvc_cmd.words               := words;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
 
-  -- Example using multiple channels:
-  -- procedure xy2_receive (
-  --   signal   VVCT                : inout t_vvc_target_record;
-  --   constant vvc_instance_idx    : in    integer;
-  --   constant channel             : in    t_channel;
-  --   constant msg                 : in    string;
-  --   constant alert_level         : in    t_alert_level  := ERROR;
-  --   constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
-  --   constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
-  -- ) is
-  --   constant C_PROC_NAME : string := "xy2_receive";
-  --   constant C_PROC_CALL : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx, channel) & ")";
-  --   variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
-  -- begin
-  -- -- Create command by setting common global 'VVCT' signal record and dedicated VVC 'shared_vvc_cmd' record
-  -- -- locking semaphore in set_general_target_and_command_fields to gain exclusive right to VVCT and shared_vvc_cmd
-  -- -- semaphore gets unlocked in await_cmd_from_sequencer of the targeted VVC
-  --   set_general_target_and_command_fields(VVCT, vvc_instance_idx, channel, C_PROC_CALL, msg, QUEUED, RECEIVE);
-  --   shared_vvc_cmd.alert_level         := alert_level;
-  --   shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
-  --   if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
-  --     v_msg_id_panel := parent_msg_id_panel;
-  --   end if;
-  --   send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
-  -- end procedure;
+  procedure xy2_scan_head_receive(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_scan_head_receive";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(data_routing) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, SCAN_HEAD_RECEIVE);
+    shared_vvc_cmd.data_routing        := data_routing;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
+
+  procedure xy2_scan_head_expect(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words_exp           : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant max_receptions      : in    natural        := 1;
+    constant timeout             : in    time           := C_UNDEFINED_TIME;
+    constant alert_level         : in    t_alert_level  := ERROR;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_scan_head_expect";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words_exp) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, SCAN_HEAD_EXPECT);
+    shared_vvc_cmd.words               := words_exp;
+    shared_vvc_cmd.max_receptions      := max_receptions;
+    shared_vvc_cmd.timeout             := timeout;
+    shared_vvc_cmd.alert_level         := alert_level;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
 
   --==========================================================================================
   -- Transaction info methods
