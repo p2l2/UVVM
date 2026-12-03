@@ -61,14 +61,23 @@ end entity xy2_vvc;
 --==========================================================================================
 architecture behave of xy2_vvc is
 
-  constant C_SCOPE      : string       := get_scope_for_log(C_VVC_NAME, GC_INSTANCE_IDX);
-  constant C_VVC_LABELS : t_vvc_labels := assign_vvc_labels(C_SCOPE, C_VVC_NAME, GC_INSTANCE_IDX, NA);
+  constant C_SCOPE       : string       := get_scope_for_log(C_VVC_NAME, GC_INSTANCE_IDX);
+  constant C_VVC_LABELS  : t_vvc_labels := assign_vvc_labels(C_SCOPE, C_VVC_NAME, GC_INSTANCE_IDX, NA);
 
   signal executor_is_busy                   : boolean := false;
   signal queue_is_increasing                : boolean := false;
   signal last_cmd_idx_executed              : natural := 0;
   signal terminate_current_cmd              : t_flag_record;
   signal entry_num_in_vvc_activity_register : integer;
+
+  -- Controller role: slots the executor hands to p_stream, which sends them at the next slot boundary
+  type t_slot_request is record
+    idx    : natural;           -- incremented with every request
+    cmd    : t_vvc_cmd_record;  -- words and message of the slot
+    config : t_xy2_bfm_config;  -- as read when the command executes
+  end record t_slot_request;
+  signal slot_req : t_slot_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT, config => C_XY2_BFM_CONFIG_DEFAULT);
+  signal slot_ack : natural        := 0;  -- idx of the last slot request sent
 
   -- Instantiation of the element dedicated executor
   shared variable command_queue : work.td_cmd_queue_pkg.t_generic_queue;
@@ -230,6 +239,7 @@ begin
     variable v_cmd                                    : t_vvc_cmd_record;
     variable v_result                                 : t_vvc_result;
     variable v_msg_id_panel                           : t_msg_id_panel;
+    variable v_request_idx                            : natural;
 
   begin
 
@@ -240,14 +250,6 @@ begin
     -- The generics decide which lines the VVC drives
     vvc_config.bfm_config.num_axes       := GC_NUM_AXES;
     vvc_config.bfm_config.status_enabled := GC_STATUS_ENABLED;
-    if GC_ROLE = CONTROLLER then
-      xy2_vvc_if.sync      <= '0';
-      xy2_vvc_if.channel_x <= '0';
-      xy2_vvc_if.channel_y <= '0';
-      if GC_NUM_AXES > t_xy2_axis'pos(AXIS_Z) then
-        xy2_vvc_if.channel_z <= '0';
-      end if;
-    end if;
 
     -- Setup XY2 scoreboard
     xy2_vvc_sb.set_scope("XY2_VVC_SB");
@@ -291,12 +293,10 @@ begin
         when CONTROLLER_TRANSMIT =>
           if GC_ROLE = CONTROLLER then
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
-            xy2_controller_transmit(words        => v_cmd.words,
-                                    msg          => format_msg(v_cmd),
-                                    xy2_if       => xy2_vvc_if,
-                                    scope        => C_SCOPE,
-                                    msg_id_panel => v_msg_id_panel,
-                                    config       => vvc_config.bfm_config);
+            -- p_stream sends the slot at the next slot boundary; a posted slot is always sent
+            v_request_idx := slot_req.idx + 1;
+            slot_req      <= (idx => v_request_idx, cmd => v_cmd, config => vvc_config.bfm_config);
+            wait until slot_ack = v_request_idx;
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
           else
             alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
@@ -349,14 +349,12 @@ begin
           if v_cmd.gen_integer_array(0) = -1 then
             -- Delay specified using time
             wait until terminate_current_cmd.is_active = '1' for v_cmd.delay;
+          elsif vvc_config.bfm_config.clock_period > 0 ns then
+            -- Delay specified using integer. A controller's stream continues meanwhile.
+            wait until terminate_current_cmd.is_active = '1' for v_cmd.gen_integer_array(0) * vvc_config.bfm_config.clock_period;
           else
-            -- Delay specified using integer
-            if vvc_config.bfm_config.clock_period > 0 ns then
-              wait until terminate_current_cmd.is_active = '1' for v_cmd.gen_integer_array(0) * vvc_config.bfm_config.clock_period;
-            else
-              alert(TB_ERROR, to_string(v_cmd.proc_call) & " with a number of cycles needs bfm_config.clock_period > 0 ns, is " &
-                    to_string(vvc_config.bfm_config.clock_period, ns) & "; no delay inserted", C_SCOPE);
-            end if;
+            alert(TB_ERROR, to_string(v_cmd.proc_call) & " with a number of cycles needs bfm_config.clock_period > 0 ns, is " &
+                  to_string(vvc_config.bfm_config.clock_period, ns) & "; no delay inserted", C_SCOPE);
           end if;
 
         when others =>
@@ -428,6 +426,104 @@ begin
       end loop;
     end process p_sendck;
   end generate g_sendck;
+  --==========================================================================================
+
+  --==========================================================================================
+  -- Continuous stream (controller role)
+  -- - Drives SYNC and the channels. At every slot boundary (rising SENDCK edge) it sends the slot the executor has
+  --   requested, if any; otherwise one gap bit before every axis in use has sent a position word, and one repeat
+  --   slot of the last position words afterwards.
+  -- - A request posted in the time step of a rising edge, after the edge, waits for the next boundary.
+  --==========================================================================================
+  g_stream : if GC_ROLE = CONTROLLER generate
+    p_stream : process is
+      variable v_last_positions : t_xy2_axis_words := (others => C_XY2_NO_WORD); -- last position word sent per axis
+      variable v_repeating      : boolean          := false; -- repeat slots sent since the last requested slot
+
+      -- SYNC and the channels in use '0': before the first slot and in gaps
+      procedure drive_idle_lines is
+      begin
+        xy2_vvc_if.sync      <= '0';
+        xy2_vvc_if.channel_x <= '0';
+        xy2_vvc_if.channel_y <= '0';
+        if GC_NUM_AXES > t_xy2_axis'pos(AXIS_Z) then
+          xy2_vvc_if.channel_z <= '0';
+        end if;
+      end procedure drive_idle_lines;
+
+      -- Keeps the position words of a sent slot for the repeat slots; command and raw words are never repeated. The
+      -- BFM sends nothing for words that do not fit the axes in use, so those are not kept either.
+      procedure remember_positions(
+        constant words : in t_xy2_axis_words
+      ) is
+      begin
+        for axis in t_xy2_axis loop
+          if (t_xy2_axis'pos(axis) < GC_NUM_AXES) = (words(axis).word_type = NO_WORD) then
+            return;
+          end if;
+        end loop;
+        for axis in t_xy2_axis loop
+          if words(axis).word_type = POSITION_16 or words(axis).word_type = POSITION_18 then
+            v_last_positions(axis) := words(axis);
+          end if;
+        end loop;
+        v_repeating := false;
+      end procedure remember_positions;
+
+      -- The stream starts once every axis in use has sent a position word
+      impure function stream_has_started return boolean is
+      begin
+        for axis in t_xy2_axis loop
+          if t_xy2_axis'pos(axis) < GC_NUM_AXES and v_last_positions(axis).word_type = NO_WORD then
+            return false;
+          end if;
+        end loop;
+        return true;
+      end function stream_has_started;
+
+      -- One repeat slot of the last position words, without injected errors; logged once, when repeating starts
+      procedure send_repeat_slot is
+        variable v_config : t_xy2_bfm_config := vvc_config.bfm_config;
+      begin
+        if not v_repeating then
+          log(vvc_config.bfm_config.id_for_bfm, "Repeating " & to_string(v_last_positions) & " until the next command",
+              C_SCOPE, vvc_config.msg_id_panel);
+          v_repeating := true;
+        end if;
+        v_config.num_axes        := GC_NUM_AXES;
+        v_config.status_enabled  := GC_STATUS_ENABLED;
+        v_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+        v_config.id_for_bfm      := ID_NEVER;
+        v_config.id_for_bfm_wait := ID_NEVER;
+        xy2_controller_transmit(words        => v_last_positions,
+                                msg          => "repeat slot",
+                                xy2_if       => xy2_vvc_if,
+                                scope        => C_SCOPE,
+                                msg_id_panel => vvc_config.msg_id_panel,
+                                config       => v_config);
+      end procedure send_repeat_slot;
+
+    begin
+      drive_idle_lines;
+      loop
+        wait until rising_edge(xy2_vvc_if.sendck);
+        if slot_req.idx /= slot_ack then
+          xy2_controller_transmit(words        => slot_req.cmd.words,
+                                  msg          => format_msg(slot_req.cmd),
+                                  xy2_if       => xy2_vvc_if,
+                                  scope        => C_SCOPE,
+                                  msg_id_panel => get_msg_id_panel(slot_req.cmd, vvc_config),
+                                  config       => slot_req.config);
+          remember_positions(slot_req.cmd.words);
+          slot_ack <= slot_req.idx;
+        elsif stream_has_started then
+          send_repeat_slot;
+        else
+          drive_idle_lines;             -- one gap bit, until the next rising edge
+        end if;
+      end loop;
+    end process p_stream;
+  end generate g_stream;
   --==========================================================================================
 
 end architecture behave;

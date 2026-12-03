@@ -2,8 +2,8 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.21 |
-| Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). |
+| Revision | 0.23 |
+| Status | Use cases, Scope, Features, Architecture, API preview, Use-case walkthrough: approved rev 0.8 (Phase 3 – VVC architecture, 2026-12-02). Test plan, Increments, Integration checklist: approved rev 0.10 (Phase 4 – Testbench architecture, 2026-12-02); increment 5 split and shared-file timing approved rev 0.11 (Phase 5 start, 2026-12-02); config-record corrections from the skeleton comparison approved rev 0.12 (Stage 5.1, 2026-12-02). Increment 5b decisions (rev 0.22) and the stream and status processes (rev 0.23, change after approval of Phase 3 – VVC architecture) approved 2026-12-03; implementation of increment 5b pending. |
 | Specification | `xy2_100_spec.md` rev 0.5 (approved 2026-12-01) |
 
 Spec sections are cited as "spec §n". Roles: **C** = controller role, **H** = scan-head role (spec §10). A **word slot** is one word period: one 20-bit word on every axis channel of the instance, framed by one SYNC cycle. A **status slot** is the 20 bits on every status channel during the same SYNC frame (spec §7.2).
@@ -176,7 +176,7 @@ Priorities: **Critical** — the VVC is useless without it; **High** — needed 
 |------|---------------|--------|
 | Roles | One VVC entity `xy2_vvc` with generic `GC_ROLE` (`CONTROLLER`, `SCAN_HEAD`); role-named methods | Same signals and types in both roles; SPI precedent |
 | Channels and executors | One channel (`NA`, no channel argument), one command queue, one executor | A status word travels in the same SYNC frame as the forward words, so status is handled by the same commands, like MISO/MOSI in SPI (D-27) |
-| Streaming | The executor streams continuously: when its queue is empty it runs an idle action per frame (controller: repeat slot or gap bit; scan head: default status frame). `insert_delay` keeps streaming. (4.8) | REQ-014, REQ-030 |
+| Streaming | A separate process per role runs the continuous line activity, fed by requests from the executor, which stays as generated: the stream process (controller) sends queued slots, repeat slots and gap bits; the status process (scan head) drives a status frame in every frame. `insert_delay` keeps streaming. (4.8) | REQ-014, REQ-030; `bitvis_vip_clock_generator`, `p2l2_vip_pwm` (D-71) |
 | SENDCK | A separate process, controller role only; reads `clock_period` and `clock_high_time` at every rising edge (4.8) | REQ-010, REQ-011; clock generator VVC precedent |
 | BFM | Controller: transmit, transmit-and-receive-status. Scan head: receive and expect, which also drive the status of the frame they receive. The BFM never drives SENDCK; BFM-only testbenches generate it, e.g. with `clock_generator` from `uvvm_util`. (4.7) | A procedure cannot run a clock alongside itself |
 | Commands and results | Transmit commands complete when their last bit has been sampled by the receiver; receive commands when the last bit has been sampled; results are `t_xy2_received_axis_words` | 4.7 |
@@ -195,16 +195,16 @@ Priorities: **Critical** — the VVC is useless without it; **High** — needed 
 xy2_vvc
   generics: GC_ROLE, GC_NUM_AXES, GC_STATUS_ENABLED, GC_INSTANCE_IDX, GC_XY2_CONFIG (BFM config), GC_CMD_QUEUE_*, GC_RESULT_QUEUE_*
   port:     xy2_vvc_if : inout t_xy2_if := init_xy2_if_signals(VOID)
-  processes: interpreter, executor, SENDCK (controller only)
+  processes: interpreter, executor, SENDCK and stream (controller only), status (scan head with status_enabled)
 ```
 
 | Field | Controller drives | Scan head drives |
 |-------|-------------------|------------------|
 | `sendck` | SENDCK process | — |
-| `sync`, `channel_x`, `channel_y`, `channel_z` | executor | — |
-| `x_stat`, `y_stat`, `z_stat` | — | executor, if `status_enabled` |
+| `sync`, `channel_x`, `channel_y`, `channel_z` | stream process | — |
+| `x_stat`, `y_stat`, `z_stat` | — | status process, if `status_enabled` |
 
-All fields are `std_logic` and start as `'Z'`; a process leaves every field it does not drive at `'Z'`. Resolution is required: the record is `inout` because its directions depend on `GC_ROLE`; the testbench signal is also driven by the DUT; and the executor, which passes the whole record to the BFM, gets a driver on every field, including `sendck`. `channel_z` and `z_stat` stay `'Z'` with 2 axes.
+All fields are `std_logic` and start as `'Z'`; a process leaves every field it does not drive at `'Z'`. Resolution is required: the record is `inout` because its directions depend on `GC_ROLE`; the testbench signal is also driven by the DUT; and every process that passes the whole record to a BFM procedure gets a driver on every field, including `sendck`. `channel_z` and `z_stat` stay `'Z'` with 2 axes.
 
 Idle levels: in the controller role SENDCK is `'0'` at time 0; before the first slot and during gaps SYNC and the axis channels are `'0'`. In the scan-head role the status lines are `'0'` outside status frames.
 
@@ -244,39 +244,45 @@ Checks performed by the scan-head procedures while they run (severities in 4.9):
 - **setup/hold**: SYNC or an axis channel changes less than `setup_time` before or less than `hold_time` after a falling SENDCK edge; at most one of the two per edge; the hold window of the edge where the procedure returns is not checked (the procedure has returned);
 - **timeout**: no slot (receive) or no matching slot (expect) within the timeout.
 
-Private helpers (package body only): encoding and parity, decoding, bit sampling with the checks, framing detection, driving one status frame without receiving (used by the VVC's idle action), `to_string` building blocks.
+Private helpers (package body only): encoding and parity, decoding, bit sampling with the checks, framing detection, driving one status frame without receiving (used by the VVC's status process), `to_string` building blocks.
 
 ### 4.8 VVC structure
 
-**Executor.** Instead of blocking on an empty queue, it runs an idle action per frame and checks the queue again at every slot boundary:
+**Executor.** As generated: it blocks on an empty queue and reports itself inactive before fetching and active after, like every UVVM VVC, so `await_completion`, `executor_is_busy` and `terminate_current_command` work unchanged. The line activity that has to go on without commands runs in a separate process per role, fed by requests from the executor, as the clock in `bitvis_vip_clock_generator` (`p_clock_generator`) and the waveform in `p2l2_vip_pwm` (`p_waveform`) (D-71).
 
-```
-loop
-  while queue empty: register INACTIVE; idle action          -- see table
-  fetch command; register ACTIVE; execute
-end loop
-```
+**Stream process** (controller role). Drives SYNC and the channels in use; `'0'` from time 0. At every slot boundary (rising SENDCK edge) it takes the pending request, if there is one, otherwise it runs an idle action:
 
-| Role | Idle action |
-|------|-------------|
-| Controller, before every axis has sent a position word | one bit period with SYNC low (gap) |
-| Controller, afterwards | one repeat slot: each axis's last position word, never a command word, never an injected error (D-18, D-19) |
-| Scan head, `status_enabled` | wait until a frame starts or a command is queued; if a frame starts, drive its status to the end of the frame: the armed status (see `TRANSMIT_STATUS`) if there is one, else `default_status` |
-| Scan head, status disabled | wait until a frame starts or a command is queued (nothing is driven) |
+| State | Idle action |
+|-------|-------------|
+| Before every axis has sent a position word | one bit period with SYNC and the channels in use `'0'` (gap) |
+| Afterwards | one repeat slot: each axis's last position word, never a command word, never an injected error (D-18, D-19) |
+
+| Request (executor → stream process) | Stream process | Acknowledged |
+|-------------------------------------|----------------|--------------|
+| Slot (`TRANSMIT`, `TRANSMIT_AND_RECEIVE_STATUS`) | The BFM procedure with the request's words and configuration | When the BFM returns, with the received status |
+| Repeat slot with status (`RECEIVE_STATUS`) | One repeat slot with transmit-and-receive-status; `TB_ERROR` before the stream has started (there are no frames yet) | When the BFM returns, with the received status |
+| Gap (`INSERT_GAP`) | N bit periods with SYNC and the channels `'0'`; ends at the next bit boundary when `terminate_current_cmd` is active | After the last gap bit |
+
+- One request at a time: the executor posts it and waits for the acknowledge. A request carries the words, the BFM configuration as read when the command executes (with the error injection copied at call time, 4.11), the message for the BFM log and the message ID panel.
+- A request posted before a rising SENDCK edge is taken at that edge; one posted in the same time step as the edge, but in a later delta cycle, waits for the next boundary. A slot request posted when the previous slot returns (at a falling edge) is taken half a bit period later, so queued slots stay back to back.
+- Only slots that were sent count for the repeat slots: a slot the BFM rejects with `TB_ERROR` (words that do not fit `num_axes`) leaves the last position words unchanged.
+- Repeat slots are not logged one by one; the stream process logs once (`id_for_bfm`) when it starts repeating.
+
+**Status process** (scan-head role, `status_enabled` only). Drives the status lines: in every frame the armed status (see `TRANSMIT_STATUS`) if there is one, else `default_status`, with the private BFM helper that drives one status frame. With status disabled the process does not exist and nothing is driven.
 
 | Command | Execution |
 |---------|-----------|
-| `TRANSMIT`, `TRANSMIT_AND_RECEIVE_STATUS` | One slot from the next slot boundary, with the error injection copied into the command when the method was called (4.11) |
-| `RECEIVE_STATUS` (controller) | One repeat slot, returning its status; `TB_ERROR` before the stream has started (there are no frames yet) |
-| `INSERT_GAP` | SYNC low for N more bit periods after the current slot |
-| `RECEIVE`, `EXPECT` (scan head) | The BFM procedure, with `terminate_current_cmd.is_active` as `terminate_loop`; the status of that frame is the armed status or `default_status`. With `skip_repeated_slots`, a receive discards slots equal (`line_bits` on all axes) to the slot the previous receive returned; expect does not change that reference. |
-| `TRANSMIT_STATUS` (scan head) | Arms the status for the next status frame and completes at once (zero time), so a `RECEIVE`/`EXPECT` queued right after it gets that frame; if none follows, the idle action drives it. One frame only; then `default_status` again. |
-| `INSERT_DELAY` | Repeats the idle action until the delay has passed; the next command starts at the first slot boundary after it |
+| `TRANSMIT`, `TRANSMIT_AND_RECEIVE_STATUS` | Slot request: one slot from the next slot boundary |
+| `RECEIVE_STATUS` (controller) | Repeat-slot request, returning its status |
+| `INSERT_GAP` | Gap request: SYNC low for N bit periods from the next slot boundary, that is after the current slot |
+| `RECEIVE`, `EXPECT` (scan head) | The BFM procedure, with `terminate_current_cmd.is_active` as `terminate_loop` and `status_enabled` off in its configuration copy, because the status process drives the status of that frame. With `skip_repeated_slots`, a receive discards slots equal (`line_bits` on all axes) to the slot the previous receive returned; expect does not change that reference. |
+| `TRANSMIT_STATUS` (scan head) | Arms the status in the status process for the next status frame and completes at once (zero time), so a `RECEIVE`/`EXPECT` queued right after it gets that frame. One frame only; then `default_status` again. |
+| `INSERT_DELAY` | As generated: waits for the delay or for `terminate_current_command`. The stream keeps running meanwhile, so the next slot request is taken at the first slot boundary after the delay |
 
-- When a queued command starts: controller, at the rising SENDCK edge that starts the next slot; scan head, at once, unless the idle action is driving a status frame, which is finished first. A command therefore waits at most one slot, and a scan-head receive or expect also starts, and times out (REQ-028), when no frames arrive.
-- Repeat slots are not logged one by one; the executor logs once (`id_for_bfm`) when it starts repeating.
+- A queued command starts at once. A controller slot then starts at the next slot boundary, so it waits at most one bit period before the stream has started and at most one slot afterwards; a scan-head receive or expect starts, and times out (REQ-028), also when no frames arrive.
 - `await_completion` returns when the queue is empty and the last command is done; the stream keeps running.
-- `terminate_current_command` ends an `INSERT_DELAY`, `INSERT_GAP` or a waiting receive/expect; a slot that has started is always completed.
+- Transaction Info: `IN_PROGRESS` when the executor posts the request, `COMPLETED` at the acknowledge.
+- `terminate_current_command` ends an `INSERT_DELAY`, `INSERT_GAP` or a waiting receive/expect; a slot request that has been posted is always sent and completed.
 - Results go to the result queue (`TO_BUFFER`) or to `xy2_vvc_sb` (`TO_SB`, `word` part only).
 
 **SENDCK process** (controller role): `sendck <= '0'` at time 0; then loops: wait the low time, rising edge, read `clock_period` and `clock_high_time` from `shared_xy2_vvc_config(idx).bfm_config`, wait the high time, falling edge. The first low phase uses the generic configuration (REQ-011). An invalid configuration (`clock_high_time >= clock_period`, or 0 ns) raises `TB_ERROR` and keeps the last valid values, as the clock generator VVC does; an invalid pair is reported once, not at every rising edge, until the configuration changes again. An invalid pair in `GC_XY2_CONFIG` raises `TB_ERROR` at time 0 and SENDCK runs with the values of `C_XY2_BFM_CONFIG_DEFAULT` (D-66).
@@ -351,7 +357,6 @@ After generation: library name `p2l2_vip_xy2` in `vvc_context.vhd`, file headers
 | Helpers may be public (e.g. `odd_parity` in UART) | Helpers only in the package body; public functions are only the word constructors, `init_xy2_if_signals` and `to_string` (needed by `vvc_sb_pkg`) | Keeps the user namespace small | BFM package | None; fewer public names to keep stable | Project rule |
 | VVC config read at execution | `error_injection` copied into the command when the method is called | "Set, call, set back" must work (4.11) | VVC methods, executor | Differs from other VVCs for this one field: changing `error_injection` after the call does not affect that command; stated in the method comment | User, 2026-12-01 |
 | Receive methods: one overload with and one without `data_routing`, `data_routing` before `msg` | One method each, `data_routing` after `msg` with default `NA` (result queue) | UVVM added `data_routing` to existing receive/read methods in v2 2020.03.30 (`CHANGES.TXT`); the overload without it keeps the earlier signature, so older testbenches still compile. A new VVC has no such callers, so one method with a default is enough. Calls written in the official order (`TO_SB` before the message) fail to compile, so the change cannot be missed silently. | `xy2_controller_transmit_and_receive_status`, `xy2_controller_receive_status`, `xy2_scan_head_receive` | Users of official VIPs write `TO_SB` after the message here; the official order fails to compile | User, 2026-12-02 |
-| Executor blocks on an empty queue | Executor runs an idle action instead (4.8) | Continuous stream (D-15, D-22) | `xy2_vvc` | Framework methods behave as usual; the executor differs from the generator template and must be kept in step by hand when the template changes | User, 2026-12-02 |
 
 ### 4.14 Acceptance criteria cross-check
 
@@ -845,7 +850,7 @@ Test cases that check an invalid call count the expected `TB_ERROR`/`ERROR` aler
 |-----------|--------|----------|-----------|
 | `sendck_generation` | SENDCK runs from time 0 with no commands, with the configured period and high time; a change at time 0 applies from the first rising edge, a change during a word at the next period; an invalid pair raises `TB_ERROR` and the last valid values stay | REQ-010, REQ-011 | 5a |
 | `transmit_and_receive` | VVC transmit to VVC receive/expect on links A (2 axes) and B (3 axes), all word types, `fetch_result` | REQ-001, REQ-002, REQ-003, REQ-006, REQ-012, REQ-020 | 5a |
-| `continuous_stream` | Gaps until every axis has sent a position, also after a slot with command words; then repeat slots of the last position words only; N queued slots take exactly N × 20 periods; `insert_delay` holds the positions; a command waits at most one slot; `await_completion` returns while the stream runs | REQ-013, REQ-014, REQ-006 | 5b |
+| `continuous_stream` | Gaps (SYNC and channels `'0'`) until every axis has sent a position, with 2 and 3 axes, also after a slot with command words, a raw word or a rejected slot; then repeat slots of the last position words only; N queued slots take exactly N × 20 periods; `insert_delay` (time and cycles, ending on a falling edge and in the low phase before a boundary, also as the last command) holds the positions and the next slot starts at the first slot boundary after it; a command waits at most one bit period before and at most one slot after the stream has started; `await_completion` waits for commands queued in a gap or during a repeat slot and returns while the stream runs | REQ-013, REQ-014, REQ-033, REQ-006 | 5b |
 | `role_and_argument_errors` | `TB_ERROR` for a command of the other role, `NO_WORD` within `num_axes`, a word beyond it, a run-time change of `num_axes` or `status_enabled`; `insert_delay` with a number of cycles uses the configured `clock_period`, and raises `TB_ERROR` with 0 ns | REQ-001, REQ-002, REQ-006 | 5a |
 | `error_injection` | Parity, type-bit and SYNC-length injection through the VVC; the copy at call time ("set, call, set back" injects exactly one slot); the repeat slots after it are correct; multicast/broadcast with error injection set raises `TB_ERROR`, without it works | REQ-014, REQ-015, REQ-016, REQ-017 | 6 |
 | `insert_gap` | `transmit A; insert-gap N; transmit B` gives SYNC low for exactly N + 1 bit periods and B framed on a rising edge; a gap without a following transmit continues with repeat slots of A; the scan head's gap alert fires with the default configuration and not with `NO_ALERT` | REQ-018, REQ-032 | 6 |
@@ -870,9 +875,9 @@ Run in Stage 5.4, each on a scratch copy of the source; each must make at least 
 | 3 – BFM status | Drive and receive status in the frame of the forward words, at all clock rates. | Status enable (REQ-007), receive status (REQ-019), drive status (REQ-030), clock rates (REQ-004) | S |
 | 4 – BFM timing checks | Report clock, setup/hold, gap and line-level problems while receiving. | Period and clock stop (REQ-024, REQ-027), setup/hold (REQ-026), gaps (REQ-032), `'X'`/`'Z'` samples, transmit without clock | M |
 | 5a – VVC basics and SENDCK | Generate SENDCK in the VVC and transfer queued slots from controller to scan head with transmit, receive and expect commands. | Role (REQ-002), VVC basics (REQ-006), SENDCK (REQ-010, REQ-011) | M |
-| 5b – VVC continuous stream | Run the idle action of the executor: gaps before the first positions, then repeat slots, back to back with queued slots. | Back to back and repeat slots (REQ-013, REQ-014), REQ-006 with a running stream | M |
+| 5b – VVC continuous stream | Run the stream process: gaps before the first positions, then repeat slots, back to back with queued slots that the executor posts as requests. | Back to back and repeat slots (REQ-013, REQ-014), REQ-006 with a running stream | M |
 | 6 – VVC error injection and gaps | Inject errors and gaps through VVC commands without disturbing the stream. | Error injection copied at call time (REQ-015…REQ-017), insert-gap (REQ-018), gap check in the VVC (REQ-032) | M |
-| 7 – VVC status | Transfer status in both roles through the VVC. | Status commands (REQ-019, REQ-030), status disabled and passive observation (REQ-007), clock rates (REQ-004) | M |
+| 7 – VVC status | Transfer status in both roles through the VVC; the scan head's status process drives the status frames (4.8). | Status commands (REQ-019, REQ-030), status disabled and passive observation (REQ-007), clock rates (REQ-004) | M |
 | 8 – VVC reception, scoreboard and Transaction Info | Receive a repeating stream, send results to the scoreboard, publish Transaction Info and complete the framework methods. | Skip repeated slots (REQ-031), scoreboard (REQ-023), checks through the VVC (REQ-022, REQ-024, REQ-025), REQ-006 remainder | M |
 
 The `-- XY2` block in `adaptations_pkg` is added in Stage 5.1, because the generated VVC needs its constants from the first compile; the other shared files (section 9.2) follow in Stage 5.4.
@@ -943,7 +948,6 @@ None.
 | D-25 | How are gaps produced? | Only by a queued insert-gap command with a length in bit periods; no configuration switch | A config switch takes effect outside queue order (easy to switch back before the gap happens), turns every empty-queue moment into a gap, and gives `insert_delay` two meanings; the command is ordered and exact. Chosen over a gap field in the transmit error injection because it can also be placed during a repeat phase. | User, 2026-12-01 |
 | D-26 | Is an exact repeat count per slot needed? | No; `insert_delay` holds positions for a time, quantized to whole slots. An exact count is obtained by queuing the same slot several times. | Time-based holding covers trajectory pacing; queued transmits are already back to back | User, 2026-12-01 |
 | D-27 | One VVC or one per role; how are the two directions handled? | One `xy2_vvc` with generic `GC_ROLE` and one channel. Status is handled in the frame it belongs to: `xy2_controller_transmit_and_receive_status` and `xy2_controller_receive_status`; on the scan head, receive/expect drive the frame's status and `xy2_scan_head_transmit_status` arms the next frame. | Status shares the SYNC frame with the forward words (like MISO/MOSI in SPI); one queue, one config per instance, no channel argument. Considered: TX/RX channel entities (UART), which run status in parallel but need a channel argument and per-channel configs. | User, 2026-12-01 |
-| D-28 | How does the stream run without commands? | The executor runs an idle action (repeat slot, gap bit, or default status frame) whenever its queue is empty and during `insert_delay`, deciding at each slot boundary | Keeps one executor and the standard queue semantics | User, 2026-12-02 (Phase 3 approved) |
 | D-29 | How is SENDCK generated and how does a config at time 0 reach it? | A process reads `clock_period`/`clock_high_time` at every rising edge; initial values from the generic; the first low phase uses the generic | Clock generator VVC precedent; a delta-cycle race at time 0 cannot be avoided otherwise (REQ-011 adjusted) | User, 2026-12-02 (Phase 3 approved) |
 | D-30 | Signal types? | Interface record `t_xy2_if` of `std_logic`, `inout`, all fields `'Z'` initially; `std_ulogic` everywhere else | Role-dependent directions need `inout`, and several drivers need resolution; this is the project rule "std_logic only where resolution is needed". Considered: two role entities with fixed `std_ulogic` ports. | User, 2026-12-01 |
 | D-31 | How are words represented? | Word = type (`NO_WORD`, `POSITION_16`, `POSITION_18`, `COMMAND`, `RAW`) + 20-bit right-aligned value, built by constructor functions; the words of one frame = `t_xy2_axis_words`; status words are `RAW` | One type for forward words, status, results and the scoreboard element; "axis words" instead of "slot" or "frame" (S4 calls one word a frame) | User, 2026-12-01 |
@@ -957,7 +961,7 @@ None.
 | D-39 | Duty cycle form? | `clock_high_time`, as in the clock generator VVC | Official precedent; an invalid pair raises `TB_ERROR` | User, 2026-12-01 (Q-2 a) |
 | D-40 | Guard the controller transmit against a stopped SENDCK, and how? | Each wait for a rising SENDCK edge is bounded by `config.timeout`, then an alert with `timeout_severity`; no `terminate_loop` | No official transmit/write BFM takes `terminate_loop` (only receive, expect, poll); terminating would leave a half-sent slot. The timeout turns a hang in a BFM-only testbench into an alert without changing the API. | User, 2026-12-02 |
 | D-41 | Overloads with and without `data_routing`? | One method each; `data_routing` after `msg`, default `NA` | The official overloads keep the signature from before `data_routing` was added (UVVM v2 2020.03.30); a new VVC has no earlier callers. Deviation from all official VIPs, caught at compile time (4.13) | User, 2026-12-02 |
-| D-42 | Can a scan-head receive hang when no frames arrive? | No: the idle action ends when a command is queued; only a status frame already being driven is finished first | Otherwise a queued receive never starts and its timeout never fires | User, 2026-12-02 (Q-10 a) |
+| D-42 | Can a scan-head receive hang when no frames arrive? | No: a receive or expect starts at once; status frames are driven by the status process alongside (D-71) | Otherwise a queued receive never starts and its timeout never fires | User, 2026-12-02 (Q-10 a) |
 | D-43 | Sampled values other than `'0'`/`'1'`? | Forward word: `RAW` with the bits as sampled plus word-error alert; SYNC: framing alert; status: returned as sampled, no alert | Reports a broken line instead of hiding it with `to_x01`; status is not interpreted | User, 2026-12-02 (Q-11 a) |
 | D-44 | Status in a frame with injected SYNC length? | Controller: `transmit_and_receive_status` with `sync_high_bit_periods` other than 19 raises `TB_ERROR`; scan head drives status while the frame lasts, cut off early or `'0'` after bit 0 | No 20-bit status exists in such a frame; framing errors are injected with transmit | User, 2026-12-02 (Q-12 a) |
 | D-45 | Which word types may a controller transmit? | `POSITION_16`, `POSITION_18`, `COMMAND` and `RAW`; `RAW` is sent as its 20 bits unchanged, never repeated, word errors do not apply to it (REQ-033) | Any line pattern can be sent directly, also ones error injection cannot produce | User, 2026-12-02 (Q-13 b) |
@@ -967,7 +971,7 @@ None.
 | D-49 | How are both axis counts and status settings covered? | Three fixed links in the harness (2 axes + status + passive observer, 3 axes + status, 2 axes without status); no generic sweep | Every run covers every combination; `test.py` stays within the permitted edits | User, 2026-12-02 (Phase 4 approved) |
 | D-50 | How is the controller output checked independently of the VIP's decoder? | A line recorder process in each testbench that only collects bits and times; tests compare with hand-written bit patterns | An encoder error that the decoder mirrors would otherwise pass loopback | User, 2026-12-02 (Phase 4 approved) |
 | D-51 | FuseSoC `.core` file for XY2? | None for now, as `p2l2_vip_mdio` | The open `p2l2_vip_pwm` PR adds a `.core` file; follow the decision made there | User, 2026-12-02 (Q-16 a) |
-| D-52 | Increment 5 in one piece? | Split into 5a (VVC basics and SENDCK) and 5b (continuous stream) | The idle-action executor deviates from the generator template (4.13) and gets a diff of its own for review | User, 2026-12-02 (Phase 5 start) |
+| D-52 | Increment 5 in one piece? | Split into 5a (VVC basics and SENDCK) and 5b (continuous stream) | The continuous stream gets a diff of its own for review | User, 2026-12-02 (Phase 5 start) |
 | D-53 | When are the XY2 constants added to `adaptations_pkg`? | In Stage 5.1, the other shared files in Stage 5.4 | The generated VVC aliases them from the first compile; a local copy first would be one more edit to undo | User, 2026-12-02 (Phase 5 start) |
 | D-54 | `inter_bfm_delay` is read by the framework: drop it anyway? | Kept in `t_vvc_config`, not applied by the executor, documented as not applicable | Without it the VIP does not compile (F-017); `bitvis_vip_clock_generator` precedent | User, 2026-12-02 (Stage 5.1, S-4) |
 | D-55 | `parent_msg_id_panel` in `t_vvc_config`? | Left out; kept in the command record and the method parameter | The framework never reads the config field (F-018); generator and `p2l2_vip_mdio` omit it | User, 2026-12-02 (Stage 5.1, S-5) |
@@ -984,6 +988,8 @@ None.
 | D-66 | What does the SENDCK process do with an invalid clock pair, beyond keeping the last valid values? | An invalid pair is reported once, until the configuration changes again; an invalid pair in `GC_XY2_CONFIG` raises `TB_ERROR` at time 0 and SENDCK uses the `C_XY2_BFM_CONFIG_DEFAULT` values | A report at every rising edge would fill the log with the same alert and make the count depend on how long the test waits; at time 0 there are no last valid values to keep | Claude, 2026-12-02 (increment 5a); approved by the user, 2026-12-03 |
 | D-67 | When is a run-time change of `num_axes` or `status_enabled` detected, and what does the VVC use afterwards? | When the next command starts; `TB_ERROR`, then both fields are set back to the generics and the command runs with them | The executor reads the configuration when a command starts; setting the fields back gives one alert per change and keeps the instance consistent with what its generics say it drives | Claude, 2026-12-02 (increment 5a); approved by the user, 2026-12-03 |
 | D-68 | What does `insert_delay` with a number of cycles do with an unusable `clock_period`? | `TB_ERROR` and no delay when `clock_period` is not above 0 ns, in both roles; otherwise cycles × `clock_period` of the VVC configuration | The generator template checks only for `C_UNDEFINED_TIME`; 0 ns would silently give no delay and a negative value stops the simulator without a UVVM alert. Using the period SENDCK actually runs is left to increment 5b, which reworks `insert_delay` for the stream (F-030) | User, 2026-12-03 (Q-22 a, increment 5a) |
+| D-70 | Which period does `insert_delay` with a number of cycles use on a controller, given that SENDCK keeps the last valid values after rejecting an invalid pair? | Cycles × `clock_period` of the VVC configuration, as D-68, in both roles | The delay ends at a slot boundary anyway, so the difference only shows after an invalid pair, which has already raised `TB_ERROR`; one rule for both roles. Considered: counting rising SENDCK edges on a controller, exact on the line but different from the scan head | User, 2026-12-03 (Q-23 a, increment 5b) |
+| D-71 | Where does the line activity run that goes on without commands (repeat slots, gap bits, status frames)? | In a separate process per role (stream process: controller; status process: scan head with status enabled), fed by requests from the executor, which stays as generated | Precedent: `bitvis_vip_clock_generator` and the p2l2 PWM and rotary-encoder VVCs run their continuous output in a separate process; no official executor acts while its queue is empty. Running the stream in the executor replaced the generated fetch and with it the framework bookkeeping: `await_completion` returned before a queued command (F-031, fixed only by an interpreter writing the activity register), `executor_is_busy` had to be managed by hand (F-033), and `INSERT_DELAY` needed its own loop. Considered: keeping the idle actions in the executor (fewer processes, no handshake) | User, 2026-12-03 (change after approval of Phase 3 – VVC architecture, F-034); design approved by the user, 2026-12-03 |
 
 ## 12. Change history
 
@@ -1010,3 +1016,5 @@ None.
 | 0.19 | 2026-12-02 | Scan-head timing checks made precise (4.7; D-65) | User, 2026-12-02 (increment 4) |
 | 0.20 | 2026-12-02 | SENDCK with an invalid pair, run-time change of `num_axes`/`status_enabled` (4.8; D-66, D-67) | User, 2026-12-03 |
 | 0.21 | 2026-12-03 | `insert_delay` with a number of cycles checks `clock_period` (4.8, 7.4; D-68) | User, 2026-12-03 (Q-22 a) |
+| 0.22 | 2026-12-03 | Increment 5b: gap lines and rejected slots in the idle action, `continuous_stream` checks (7.4); `insert_delay` cycles keep the configured period (D-70) | User, 2026-12-03 |
+| 0.23 | 2026-12-03 | Change after approval of Phase 3 – VVC architecture: separate stream and status processes fed by requests, executor as generated (4.4, 4.5, 4.7, 4.8, 4.13, 8; D-71, D-42); replaces the idle actions in the executor and the activity report of queued commands | User, 2026-12-03 |

@@ -46,10 +46,12 @@ architecture func of xy2_vvc_tb is
   constant C_CONTROLLER_B : natural := 4;
   constant C_SCAN_HEAD_B  : natural := 5;
   constant C_CONTROLLER_C : natural := 6;
+  constant C_SCAN_HEAD_C  : natural := 7;
 
   constant C_CLOCK_PERIOD    : time := C_XY2_CLOCK_PERIOD_DEFAULT;
   constant C_CLOCK_HIGH_TIME : time := C_XY2_BFM_CONFIG_DEFAULT.clock_high_time;
   constant C_AWAIT_TIMEOUT   : time := 100 us; -- longest wait for a VVC, ten word slots at 2 MHz
+  constant C_SLOT_TIME       : time := C_XY2_WORD_LENGTH * C_CLOCK_PERIOD;
 
   type t_words_array is array (natural range <>) of t_xy2_axis_words;
 
@@ -80,9 +82,125 @@ architecture func of xy2_vvc_tb is
 
   constant C_SLOT_A : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"1234"), xy2_position_16(x"5678"));
 
+  -- Positions held by the stream, 16-bit and 18-bit mixed
+  constant C_PATH : t_words_array(0 to 3) := (
+    xy2_axis_words(xy2_position_16(x"0100"), xy2_position_18("00" & x"0200")),
+    xy2_axis_words(xy2_position_18("10" & x"0300"), xy2_position_16(x"0400")),
+    xy2_axis_words(xy2_position_16(x"0500"), xy2_position_16(x"0600")),
+    xy2_axis_words(xy2_position_18("01" & x"0700"), xy2_position_18("11" & x"0800"))
+  );
+
   signal link_a : t_xy2_if := init_xy2_if_signals(VOID);
   signal link_b : t_xy2_if := init_xy2_if_signals(VOID);
   signal link_c : t_xy2_if := init_xy2_if_signals(VOID);
+
+  -- Frames seen on a link, from the rising SYNC edge to the sample with SYNC low after it. Frame n is kept at index
+  -- n mod C_MAX_FRAMES, so only the last C_MAX_FRAMES frames can be read.
+  constant C_MAX_FRAMES        : positive := 64;
+  constant C_MAX_RECORDED_BITS : positive := 32; -- longer than any frame the tests send
+  type t_recorded_bits is array (t_xy2_axis) of std_ulogic_vector(C_MAX_RECORDED_BITS - 1 downto 0);
+  type t_frame is record
+    sync_rise_time : time;             -- rising SYNC edge
+    sync_high_bits : natural;          -- samples with SYNC high
+    gap_bits       : natural;          -- samples with SYNC low between the end of the previous frame and this one
+    num_bits       : natural;          -- samples in the frame
+    bits           : t_recorded_bits;  -- per axis channel, the last sample rightmost
+  end record;
+  type t_frame_array is array (0 to C_MAX_FRAMES - 1) of t_frame;
+
+  signal frames_a     : t_frame_array;
+  signal num_frames_a : natural := 0;
+  signal frames_b     : t_frame_array;
+  signal num_frames_b : natural := 0;
+
+  -- Line recorder: samples SYNC and the channels on each falling SENDCK edge and stores each frame. Decodes nothing,
+  -- so the tests compare line bits instead of trusting the VIP's own decoder.
+  procedure record_frames(
+    signal xy2_if     : in  t_xy2_if;
+    signal frames     : out t_frame_array;
+    signal num_frames : out natural
+  ) is
+    variable v_frame    : t_frame;
+    variable v_in_frame : boolean := false;
+    variable v_low_bits : natural := 0;
+    variable v_count    : natural := 0;
+  begin
+    num_frames <= 0;
+    loop
+      wait until falling_edge(xy2_if.sendck);
+      if xy2_if.sync = '1' and not v_in_frame then
+        v_in_frame := true;
+        v_frame    := (sync_rise_time => now - xy2_if.sync'last_event,
+                       sync_high_bits => 0,
+                       gap_bits       => v_low_bits,
+                       num_bits       => 0,
+                       bits           => (others => (others => '0')));
+      end if;
+      if v_in_frame then
+        v_frame.bits(AXIS_X) := v_frame.bits(AXIS_X)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.channel_x;
+        v_frame.bits(AXIS_Y) := v_frame.bits(AXIS_Y)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.channel_y;
+        v_frame.bits(AXIS_Z) := v_frame.bits(AXIS_Z)(C_MAX_RECORDED_BITS - 2 downto 0) & xy2_if.channel_z;
+        v_frame.num_bits     := v_frame.num_bits + 1;
+        if xy2_if.sync = '1' then
+          v_frame.sync_high_bits := v_frame.sync_high_bits + 1;
+        else
+          frames(v_count mod C_MAX_FRAMES) <= v_frame;
+          v_count    := v_count + 1;
+          num_frames <= v_count;
+          v_in_frame := false;
+          v_low_bits := 0;
+        end if;
+      else
+        v_low_bits := v_low_bits + 1;
+      end if;
+    end loop;
+  end procedure record_frames;
+
+  -- Recorded frame idx; TB_FAILURE if it is no longer kept or not yet recorded
+  impure function frame(
+    signal   frames     : in t_frame_array;
+    signal   num_frames : in natural;
+    constant idx        : in natural
+  ) return t_frame is
+  begin
+    check_value(idx < num_frames and idx + C_MAX_FRAMES >= num_frames, TB_FAILURE,
+                "Recorder: frame " & to_string(idx) & " is kept", C_TB_SCOPE_DEFAULT, ID_NEVER);
+    return frames(idx mod C_MAX_FRAMES);
+  end function frame;
+
+  -- Waits until the recorder has stored frame idx
+  procedure await_frame(
+    signal   num_frames : in natural;
+    constant idx        : in natural
+  ) is
+  begin
+    if num_frames <= idx then
+      wait until num_frames > idx for C_AWAIT_TIMEOUT;
+    end if;
+    check_value(num_frames > idx, ERROR, "Recorder has frame " & to_string(idx), C_TB_SCOPE_DEFAULT, ID_NEVER);
+  end procedure await_frame;
+
+  -- Waits for the first frame whose SYNC rose at or after start_time and returns its index
+  procedure await_frame_from(
+    signal   frames     : in  t_frame_array;
+    signal   num_frames : in  natural;
+    constant start_time : in  time;
+    variable idx        : out natural
+  ) is
+    variable v_idx : natural := 0;
+  begin
+    if num_frames > C_MAX_FRAMES then
+      v_idx := num_frames - C_MAX_FRAMES;
+    end if;
+    loop
+      await_frame(num_frames, v_idx);
+      if num_frames <= v_idx or frames(v_idx mod C_MAX_FRAMES).sync_rise_time >= start_time then
+        idx := v_idx;
+        return;
+      end if;
+      v_idx := v_idx + 1;
+    end loop;
+  end procedure await_frame_from;
 
   -- Every alert level counted as expected so far; TB_FAILURE, which no test case expects, if not
   procedure check_alerts(constant msg : in string) is
@@ -140,6 +258,9 @@ begin
       link_c => link_c
     );
 
+  p_record_a : record_frames(link_a, frames_a, num_frames_a);
+  p_record_b : record_frames(link_b, frames_b, num_frames_b);
+
   ------------------------------------------------
   -- PROCESS: p_main
   ------------------------------------------------
@@ -148,6 +269,33 @@ begin
     variable v_result  : t_xy2_received_axis_words;
     variable v_rise    : time;
     variable v_start   : time;
+    variable v_issue   : time;
+    variable v_idx     : natural;
+    variable v_first   : natural;
+
+    -- Frames first + 1 to first + num_repeats on link A repeat the line bits of frame first, back to back; the next
+    -- frame follows back to back with other words
+    procedure check_repeats(
+      constant first       : in natural;
+      constant num_repeats : in natural;
+      constant msg         : in string
+    ) is
+      constant C_LAST : natural := first + num_repeats + 1;
+    begin
+      await_frame(num_frames_a, C_LAST);
+      for i in first + 1 to C_LAST loop
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, msg & ": frame " & to_string(i - first) &
+                    " back to back", C_SCOPE);
+      end loop;
+      for i in first + 1 to C_LAST - 1 loop
+        check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, first).bits, ERROR,
+                    msg & ": frame " & to_string(i - first) & " repeats the words", C_SCOPE);
+      end loop;
+      check_value(frame(frames_a, num_frames_a, C_LAST).bits /= frame(frames_a, num_frames_a, first).bits, ERROR,
+                  msg & ": the next slot follows after " & to_string(num_repeats) & " repeat slots", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, C_LAST).sync_rise_time - frame(frames_a, num_frames_a, first).sync_rise_time,
+                  (num_repeats + 1) * C_SLOT_TIME, ERROR, msg & ": time to the next slot", C_SCOPE);
+    end procedure check_repeats;
   begin
     -- To avoid that log files from different test cases (run in separate
     -- simulations) overwrite each other.
@@ -280,8 +428,9 @@ begin
       check_alerts("max_receptions");
       v_rise := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(0), "no slot sent", timeout => 10 us);
-      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      -- link C, where nothing is sent; links A and B stream
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_SLOT_A, "no slot sent", timeout => 10 us);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
       check_alerts("own timeout");
       check_value(now - v_rise, 10 us, ERROR, "expect ended at its own timeout", C_SCOPE);
 
@@ -344,6 +493,143 @@ begin
       check_value(now - v_start, 0 ns, ERROR, "no delay with clock_period 0 ns", C_SCOPE);
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.clock_period := C_CLOCK_PERIOD;
 
+    --============================================================================================================================
+    elsif GC_TESTCASE = "continuous_stream" then
+      log(ID_LOG_HDR, "Link A: SYNC low until every axis has sent a position word; rejected slots and raw words do not count",
+          C_SCOPE);
+      -- the scan heads receive across these gaps on purpose
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := NO_ALERT;
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.gap_severity := NO_ALERT;
+      wait for 3 * C_SLOT_TIME;         -- no command yet
+      check_value(num_frames_a, 0, ERROR, "no frame without a command", C_SCOPE);
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, xy2_axis_words(C_PATH(0)(AXIS_X), C_XY2_NO_WORD),
+                              "NO_WORD on Y: rejected");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_alerts("rejected slot");
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A,
+                              xy2_axis_words(xy2_raw(b"000_1100110011001100_1"), C_PATH(0)(AXIS_Y)),
+                              "raw word on X, position on Y");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_value(num_frames_a, 1, ERROR, "await_completion returned after the slot", C_SCOPE);
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue <= C_CLOCK_PERIOD, ERROR,
+                  "before the stream has started, a slot starts at the next rising SENDCK edge", C_SCOPE);
+      wait for 2 * C_SLOT_TIME;
+      check_value(num_frames_a, v_first + 1, ERROR, "no repeat slot: X has sent no position word yet", C_SCOPE);
+      -- the raw word on X ends with a '1'
+      check_value(link_a.channel_x, '0', ERROR, "CHANNEL_X '0' in the gap", C_SCOPE);
+      check_value(link_a.channel_y, '0', ERROR, "CHANNEL_Y '0' in the gap", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: the stream starts after a slot with a command word; commands are not repeated", C_SCOPE);
+      -- the repeat slot carries X from the second slot and Y from the first
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(0), "first repeat slot, after the slot with the command",
+                           max_receptions => 2);
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A,
+                              xy2_axis_words(C_PATH(0)(AXIS_X), xy2_command(code => x"5A", param => x"A5")),
+                              "position on X, command on Y");
+      await_frame_from(frames_a, num_frames_a, v_issue, v_idx);
+      check_value(v_idx, v_first + 1, ERROR, "the second slot is the next frame", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).gap_bits > 1, ERROR, "SYNC low between the two slots", C_SCOPE);
+      await_frame(num_frames_a, v_idx + 1);
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X), frame(frames_a, num_frames_a, v_idx).bits(AXIS_X),
+                  MATCH_EXACT, ERROR, "repeat slot: X carries the position of the second slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y), frame(frames_a, num_frames_a, v_first).bits(AXIS_Y),
+                  MATCH_EXACT, ERROR, "repeat slot: Y carries the position of the first slot", C_SCOPE);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("stream start on link A");
+
+      log(ID_LOG_HDR, "Link B, 3 axes: the stream starts when Y and Z have sent a position too", C_SCOPE);
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(0), "command on Y");
+      await_frame_from(frames_b, num_frames_b, v_issue, v_first);
+      wait for 2 * C_SLOT_TIME;
+      check_value(num_frames_b, v_first + 1, ERROR, "no repeat slot: Y has sent only a command word", C_SCOPE);
+      -- the repeat slot carries X and Y from the second slot and Z from the first
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B,
+                           xy2_axis_words(C_WORDS_3_AXES(1)(AXIS_X), C_WORDS_3_AXES(1)(AXIS_Y), C_WORDS_3_AXES(0)(AXIS_Z)),
+                           "first repeat slot", max_receptions => 2);
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(1), "command on Z");
+      await_frame_from(frames_b, num_frames_b, v_issue, v_idx);
+      await_frame(num_frames_b, v_idx + 1);
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      for axis in AXIS_X to AXIS_Y loop
+        check_value(frame(frames_b, num_frames_b, v_idx + 1).bits(axis), frame(frames_b, num_frames_b, v_idx).bits(axis),
+                    MATCH_EXACT, ERROR, "repeat slot: " & to_string(axis) & " from the second slot", C_SCOPE);
+      end loop;
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).bits(AXIS_Z), frame(frames_b, num_frames_b, v_first).bits(AXIS_Z),
+                  MATCH_EXACT, ERROR, "repeat slot: Z from the first slot", C_SCOPE);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      check_alerts("stream start on link B");
+      -- from here on the stream has no gaps
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := ERROR;
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.gap_severity := ERROR;
+
+      log(ID_LOG_HDR, "Link A: queued slots follow back to back; the first waits at most one slot", C_SCOPE);
+      wait until rising_edge(link_a.sync);
+      wait for 7 * C_CLOCK_PERIOD;      -- in the middle of a repeat slot
+      v_issue := now;
+      v_idx   := num_frames_a;
+      -- every slot is expected in turn, so a repeat slot between them would be a mismatch
+      for i in C_PATH'range loop
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(i), "path " & to_string(i));
+      end loop;
+      for i in C_PATH'range loop
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(i), "path " & to_string(i));
+      end loop;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      -- the repeat slot in progress and the queued slots
+      check_value(num_frames_a, v_idx + 1 + C_PATH'length, ERROR, "await_completion returned after the last queued slot", C_SCOPE);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("queued slots received in order");
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_SLOT_TIME, ERROR,
+                  "the first queued slot starts within one slot", C_SCOPE);
+      -- the frame after the last queued slot is a repeat slot, which starts where the last parity bit ends
+      await_frame(num_frames_a, v_first + C_PATH'length);
+      for i in 0 to C_PATH'length loop
+        check_value(frame(frames_a, num_frames_a, v_first + i).gap_bits, 0, ERROR, "frame " & to_string(i) & " back to back", C_SCOPE);
+      end loop;
+      check_value(frame(frames_a, num_frames_a, v_first + C_PATH'length).sync_rise_time -
+                  frame(frames_a, num_frames_a, v_first).sync_rise_time, C_PATH'length * C_SLOT_TIME, ERROR,
+                  "the queued slots take one slot time each", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: insert_delay holds the positions with repeat slots", C_SCOPE);
+      -- The delay starts where the slot before it returns, half a bit period before the slot ends. A delay of whole
+      -- slots ends there again, half a bit period before a slot boundary; a quarter bit period more ends it in the low
+      -- phase before that boundary. Either way the next slot starts at that boundary.
+      wait for 7 * C_CLOCK_PERIOD;      -- not at a slot boundary
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "hold for five slots");
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 5 * C_SLOT_TIME + C_CLOCK_PERIOD / 4, "five slots");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "hold for three slots");
+      -- three slots in cycles
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_XY2_WORD_LENGTH, "three slots");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "after the holds");
+      -- ends in the low phase before a slot boundary; the stream continues at that boundary, see below
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 2 * C_SLOT_TIME + C_CLOCK_PERIOD / 4, "delay as the last command");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, 20 * C_SLOT_TIME);   -- 3 slots and 8 repeat slots, with margin
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      check_repeats(v_first, 5, "delay in time");
+      check_repeats(v_first + 6, 3, "delay in cycles");
+      check_alerts("insert_delay");
+
+      log(ID_LOG_HDR, "Link A: await_completion returns while the stream continues", C_SCOPE);
+      -- the last slot of the previous step, its repeat slots, and two frames recorded after await_completion has
+      -- returned: the first of these starts where the last delay ended
+      v_first := v_first + (5 + 1) + (3 + 1);   -- the slot after the two holds
+      v_idx   := num_frames_a + 1;
+      await_frame(num_frames_a, v_idx);
+      for i in v_first + 1 to v_idx loop
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "frame " & to_string(i - v_first) &
+                    " after the last slot back to back", C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
+                    "frame " & to_string(i - v_first) & " after the last slot repeats it", C_SCOPE);
+      end loop;
     --============================================================================================================================
     else
       alert(TB_ERROR, "Unsupported test case: " & GC_TESTCASE, C_SCOPE);

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.9 |
-| State | Stage 5.3 – Increment 5a: VVC basics and SENDCK implemented; NVC regression PASS (20 test cases) |
-| Design | `xy2_100_vvc_design.md` rev 0.21 |
-| Base | `p2l2_vip_xy2` @ `a9fde8c0` (increments 1–4 committed) |
+| Revision | 0.11 |
+| State | Stage 5.3 – Increment 5b: VVC continuous stream implemented with the stream process (D-71); NVC regression PASS (21 test cases), mutations 11 of 11 |
+| Design | `xy2_100_vvc_design.md` rev 0.23 |
+| Base | `p2l2_vip_xy2` @ `943ed759` (increments 1–5a committed) |
 
 ## 1. Skeleton
 
@@ -120,12 +120,13 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
 | REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
-| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests) | partly | `transmit_and_receive`, `role_and_argument_errors` |
+| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
 | REQ-010 SENDCK from time 0 | increment 5a | yes | `sendck_generation` |
 | REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
-| REQ-013 Back to back (BFM part) | increment 1 | yes | `back_to_back_transmits` |
+| REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued slots) | yes | `back_to_back_transmits`, `continuous_stream` |
+| REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat slots of position words; error injection not repeated: tested with increment 6) | partly | `continuous_stream` |
 | REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
 | REQ-015 Parity error injection | increment 2 (BFM) | yes | `parity_error_injection` |
 | REQ-016 Type-bit error injection | increment 2 (BFM) | yes | `type_bits_error_injection` |
@@ -136,7 +137,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-028 Receive timeout | increment 2 | yes | `receive_timeout`, `expect_match_and_mismatch` |
 | REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
-| REQ-033 Raw words | increment 1 | yes | `transmit_raw_words` |
+| REQ-033 Raw words | increment 1; 5b (not repeated, does not start the stream) | yes | `transmit_raw_words`, `continuous_stream` |
 | REQ-004 Clock rates | increment 3 (BFM) | yes | `clock_rates` |
 | REQ-024 Clock period check | increment 4 | yes | `clock_period_check` |
 | REQ-026 Setup/hold check | increment 4 | yes | `setup_hold_check` |
@@ -300,3 +301,36 @@ Mutations (scratch copies, `evidence/increment_5a/mutate.py`, `run_mutations.sh`
 | Transmit words / expected words not copied into the command | transmit: all three VVC test cases; expect: `transmit_and_receive` |
 
 Decisions in this increment: D-66 (SENDCK with an invalid pair) and D-67 (run-time change of `num_axes`/`status_enabled`), taken by Claude and approved by the user; D-68 (`clock_period` check in `insert_delay`, Q-22). Findings during the increment: F-030 (the template's `clock_period` check for `insert_delay` was dropped; found in the user's review).
+
+### 3.7 Increment 5b – VVC continuous stream
+
+**Source** (`src/xy2_vvc.vhd`):
+- New process `p_stream` (controller role, own generate): drives SYNC and the channels, `'0'` from time 0. At every rising SENDCK edge it sends the slot the executor has requested, if any; otherwise one gap bit (SYNC and the channels in use `'0'`) before every axis in use has sent a position word, and one repeat slot of each axis's last position word afterwards, sent with the BFM transmit and a copy of the configuration without error injection and with `ID_NEVER` for the BFM logs. "Repeating …" is logged once (`id_for_bfm`) when repeating starts.
+- Request handshake as in `p2l2_vip_pwm`: signal `slot_req` (`idx`, the command record, the BFM configuration read when the command executes) and `slot_ack` (`idx` of the last slot sent). `CONTROLLER_TRANSMIT` posts the request and waits for the acknowledge; Transaction Info is `IN_PROGRESS` from posting to the acknowledge.
+- After a sent slot, `remember_positions` keeps the position words (not command or raw words); a slot the BFM rejects (words that do not fit `num_axes`) is not kept.
+- Executor as generated: blocks on an empty queue, activity register and `executor_is_busy` handled by the framework procedures; `C_EXECUTOR_ID` back in the executor. `INSERT_DELAY` is the generated wait, with the `clock_period` check of D-68; the stream keeps running meanwhile. The interpreter no longer writes the activity register.
+- The scan-head role is unchanged; its status process comes with increment 7.
+
+**Testbench** (`tb/maintenance_tb/xy2_vvc_tb.vhd`):
+- New line recorder for links A and B (`record_frames`, a concurrent procedure call per link): SYNC rise time, SYNC-high bits, gap bits and the bits per channel of each frame, in a ring buffer of 64 frames; helpers `frame`, `await_frame`, `await_frame_from`, `check_repeats`.
+- `continuous_stream`: no frame before the first command; a rejected slot (`TB_ERROR`) and a slot with a raw word on X do not start the stream; channels `'0'` in the gap; a slot before the stream starts at the next rising edge; `await_completion` returns after the slot; the stream starts after a slot with a command word, and the first repeat slot carries X from that slot and Y from the slot before (line bits from the recorder, decoded words by scan-head expect); link B (3 axes) the same with commands on Y and Z; four queued slots, issued in the middle of a repeat slot, follow back to back, the first within one slot, the repeat slot after them exactly 4 × 20 periods after the first, and `await_completion` returns only after the last; `insert_delay` of 5 slot times plus a quarter bit period (ending in the low phase before a boundary) and of 60 cycles (ending on a falling edge) gives exactly 5 and 3 repeat slots, back to back, with the next slot at the following boundary; with an `insert_delay` as the last command, the repeat slots continue back to back at the boundary where it ends, also after `await_completion` has returned. The scan heads run with `gap_severity => NO_ALERT` during the two stream-start steps (F-032).
+- `transmit_and_receive`: the expect with its own timeout uses scan head 7 on link C, because link B now streams and would deliver a non-matching repeat slot before the timeout.
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 21 of 21 (`evidence/increment_5b/regression_nvc.log`, tested state `evidence/increment_5b/tested_state.txt`, HEAD `943ed759` + uncommitted files) |
+
+Mutations (scratch copies of the final files, `evidence/increment_5b/mutate.py`, `run_mutations.sh`, one log each, summary in `mutation_summary.txt`): 11 of 11 detected.
+
+| Mutation | Detected by |
+|----------|-------------|
+| Command words repeated / raw words start the stream | `continuous_stream` |
+| A rejected slot (words that do not fit `num_axes`) counts for the repeat slots | `role_and_argument_errors`, `continuous_stream` |
+| The stream starts once X alone has a position | `continuous_stream` |
+| Channels not driven `'0'` in gap bits | `continuous_stream` |
+| `p_stream` does not take requests while repeating / takes them one slot late | `continuous_stream` |
+| Executor does not wait for the slot's acknowledge | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
+| Slot sent with the default instead of the VVC's BFM configuration | `transmit_and_receive`, `continuous_stream` |
+| `insert_delay` with a time / with cycles ignored | `continuous_stream` (cycles also `role_and_argument_errors`) |
+
+Decisions in this increment: D-70 (`insert_delay` with cycles uses the configured `clock_period` also on a controller, Q-23 a); D-71 (stream process fed by requests, executor as generated; change after approval of Phase 3 – VVC architecture, approved 2026-12-03). Findings: F-031 (`await_completion` returned before a queued command ran), F-032 (gap alert in the first test run, testbench), F-033 (three mutations survived the first test version), F-034 (stream architecture without a precedent comparison).
