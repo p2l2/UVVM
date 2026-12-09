@@ -825,6 +825,48 @@ begin
       check_value(num_frames, v_frames, ERROR, "Nothing sent without clock", C_SCOPE, ID_NEVER);
 
     --============================================================================================================================
+    elsif GC_TESTCASE = "transmit_status_without_receive" then
+      v_config.status_enabled := true;
+      barrier("invalid calls");
+      barrier("next frame");
+      transmit_and_receive_status(C_SLOT_A, "status sent by a call before the frame");
+      check_status(C_STATUS_A, "status sent by a call before the frame");
+      check_frame_status(0, C_STATUS_A, "status sent by a call before the frame");
+
+      log(ID_LOG_HDR, "Called at the falling edge that samples bit 19: that frame; later in a frame: the next one", C_SCOPE);
+      barrier("at the frame start");
+      transmit_and_receive_status(C_SLOT_B, "status sent by a call at the frame start");
+      check_status(C_STATUS_B, "status sent by a call at the frame start");
+      check_frame_status(1, C_STATUS_B, "status sent by a call at the frame start");
+      barrier("inside a frame");
+      transmit_and_receive_status(C_SLOT_A, "frame in which the call is made");
+      transmit_and_receive_status(C_SLOT_B, "next frame");
+      check_status(C_STATUS_A, "status sent by a call inside the frame before");
+      check_frame_status(3, C_STATUS_A, "status sent by a call inside the frame before");
+
+      log(ID_LOG_HDR, "Frames with a wrong SYNC length", C_SCOPE);
+      barrier("SYNC length");
+      transmit_with(C_SLOT_A, sync_high_for(18), "SYNC 18");
+      transmit_with(C_SLOT_A, sync_high_for(21), "SYNC 21");
+      await_frames(6);
+      -- SYNC 18: cut off before bit 0
+      check_value(frames(4).status_bits(AXIS_X)(18 downto 0), C_STATUS_A(AXIS_X).value(C_WORD_LINE_BITS - 1 downto 1),
+                  MATCH_EXACT, ERROR, "SYNC 18: status bits 19..1", C_SCOPE, msg_id => ID_NEVER);
+      -- SYNC 21: the status word followed by two '0' bits
+      check_value(frames(5).status_bits(AXIS_X)(21 downto 0), C_STATUS_B(AXIS_X).value & "00",
+                  MATCH_EXACT, ERROR, "SYNC 21: status bits 19..0, then '0'", C_SCOPE, msg_id => ID_NEVER);
+
+      log(ID_LOG_HDR, "No frame: timeout, and terminate_loop", C_SCOPE);
+      barrier("timeout");
+      barrier("terminate");
+      wait for 3 * C_CLOCK_PERIOD;
+      terminate_loop <= '1';
+      wait for C_CLOCK_PERIOD;
+      terminate_loop <= '0';
+      barrier("end");
+      check_alerts("transmit_status_without_receive");
+
+    --============================================================================================================================
     else
       alert(TB_ERROR, "Unsupported test case: " & GC_TESTCASE, C_SCOPE);
     end if;
@@ -860,6 +902,11 @@ begin
     begin
       xy2_scan_head_receive(v_received, msg, xy2_if, terminate_loop, C_SCOPE, shared_msg_id_panel, v_config);
     end procedure receive;
+
+    procedure transmit_status(constant status : in t_xy2_axis_words; constant msg : in string) is
+    begin
+      xy2_scan_head_transmit_status(status, msg, xy2_if, terminate_loop, C_SCOPE, shared_msg_id_panel, v_config);
+    end procedure transmit_status;
 
     procedure expect(
       constant words          : in t_xy2_axis_words;
@@ -1241,6 +1288,49 @@ begin
       barrier("'X' on a status line");
       wait until falling_edge(xy2_if.sendck);
       xy2_if.x_stat <= 'X';
+      barrier("end");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "transmit_status_without_receive" then
+      log(ID_LOG_HDR, "TB_ERROR, and nothing driven, with status disabled or a status word other than RAW", C_SCOPE);
+      barrier("invalid calls");
+      v_start := now;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      transmit_status(C_STATUS_A, "status disabled");
+      check_alerts("status disabled");
+      v_config.status_enabled := true;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      transmit_status(xy2_axis_words(xy2_raw(C_STATUS_A(AXIS_X).value), xy2_position_16(x"0001")), "position word on Y");
+      check_alerts("status word other than RAW");
+      check_value(now, v_start, ERROR, "Invalid calls return at once", C_SCOPE, ID_NEVER);
+      check_value(xy2_if.x_stat, 'Z', MATCH_EXACT, ERROR, "Status line X not driven", C_SCOPE, ID_NEVER);
+      check_value(xy2_if.y_stat, 'Z', MATCH_EXACT, ERROR, "Status line Y not driven", C_SCOPE, ID_NEVER);
+      barrier("next frame");
+      transmit_status(C_STATUS_A, "called before the frame");
+      barrier("at the frame start");
+      -- the falling edge that samples bit 19 of the next frame
+      wait until falling_edge(xy2_if.sendck) and xy2_if.sync = '1';
+      transmit_status(C_STATUS_B, "called at the frame start");
+      barrier("inside a frame");
+      wait until falling_edge(xy2_if.sendck) and xy2_if.sync = '1';
+      wait until falling_edge(xy2_if.sendck);
+      wait until falling_edge(xy2_if.sendck);
+      transmit_status(C_STATUS_A, "called at the third sample of a frame");
+      barrier("SYNC length");
+      transmit_status(C_STATUS_A, "SYNC 18");
+      transmit_status(C_STATUS_B, "SYNC 21");
+      barrier("timeout");
+      v_config.timeout := C_TIMEOUT;
+      v_start          := now;
+      increment_expected_alerts_and_stop_limit(ERROR, 1);
+      transmit_status(C_STATUS_A, "no frame");
+      check_alerts("no frame");
+      check_value(now - v_start, C_TIMEOUT, ERROR, "Returns at the timeout", C_SCOPE, ID_NEVER);
+      barrier("terminate");
+      v_start := now;
+      transmit_status(C_STATUS_A, "terminated");
+      check_alerts("terminated");
+      check_value(now - v_start, 3 * C_CLOCK_PERIOD, ERROR, "Returns when terminate_loop is set", C_SCOPE, ID_NEVER);
       barrier("end");
 
     end if;

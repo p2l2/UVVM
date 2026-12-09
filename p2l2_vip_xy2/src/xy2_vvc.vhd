@@ -76,8 +76,26 @@ architecture behave of xy2_vvc is
     cmd    : t_vvc_cmd_record;  -- operation, words or gap length, and message
     config : t_xy2_bfm_config;  -- as read when the command executes, with the error injection of the command
   end record t_stream_request;
+  constant C_NO_STATUS : t_xy2_received_axis_words := (others => (word => C_XY2_NO_WORD, line_bits => (others => '0'), parity_error => false));
+  type t_stream_ack is record
+    idx    : natural;                    -- idx of the last request completed
+    status : t_xy2_received_axis_words;  -- status of a status slot
+    sent   : boolean;                    -- false if the request could not be sent
+  end record t_stream_ack;
   signal stream_req : t_stream_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT, config => C_XY2_BFM_CONFIG_DEFAULT);
-  signal stream_ack : natural          := 0;  -- idx of the last request completed
+  signal stream_ack : t_stream_ack     := (idx => 0, status => C_NO_STATUS, sent => true);
+  -- idx of the last request at a time when the executor posts no further request in the current time step. A status
+  -- slot ends at the next slot boundary, and p_stream waits for this or the next request before it starts that slot.
+  signal stream_no_request : natural := 0;
+
+  -- Scan-head role: status the executor hands to p_status for the next status frame
+  type t_status_request is record
+    idx : natural;           -- incremented with every request
+    cmd : t_vvc_cmd_record;  -- status words and message
+  end record t_status_request;
+  signal status_req   : t_status_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT);
+  signal status_taken : natural          := 0;    -- idx of the last request whose frame has started
+  signal no_terminate : std_logic        := '0';  -- p_status drives every frame to its end
 
   -- Instantiation of the element dedicated executor
   shared variable command_queue : work.td_cmd_queue_pkg.t_generic_queue;
@@ -123,6 +141,51 @@ architecture behave of xy2_vvc is
   ) return string is
   begin
     return to_string(proc_call) & " is not available in a VVC with GC_ROLE = " & to_upper(to_string(GC_ROLE));
+  end function;
+
+  -- Status words are RAW on every axis in use
+  function status_is_raw(
+    constant status : t_xy2_axis_words
+  ) return boolean is
+  begin
+    for axis in t_xy2_axis loop
+      if t_xy2_axis'pos(axis) < GC_NUM_AXES and status(axis).word_type /= RAW then
+        return false;
+      end if;
+    end loop;
+    return true;
+  end function;
+
+  -- Controller commands that p_stream executes
+  function is_stream_operation(
+    constant operation : t_operation
+  ) return boolean is
+  begin
+    return operation = CONTROLLER_TRANSMIT or operation = CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS or
+           operation = CONTROLLER_RECEIVE_STATUS or operation = CONTROLLER_INSERT_GAP;
+  end function;
+
+  function is_status_operation(
+    constant operation : t_operation
+  ) return boolean is
+  begin
+    return operation = CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS or operation = CONTROLLER_RECEIVE_STATUS;
+  end function;
+
+  -- Why the executor does not hand a stream command to p_stream; "" if it does
+  function stream_request_error(
+    constant cmd : t_vvc_cmd_record
+  ) return string is
+  begin
+    if GC_ROLE /= CONTROLLER then
+      return other_role_msg(cmd.proc_call);
+    elsif is_status_operation(cmd.operation) and not GC_STATUS_ENABLED then
+      return to_string(cmd.proc_call) & " needs the status channels, but GC_STATUS_ENABLED is false. Nothing sent.";
+    elsif cmd.operation = CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS and
+          cmd.error_injection.sync_high_bit_periods /= C_XY2_SYNC_HIGH_BIT_PERIODS then
+      return to_string(cmd.proc_call) & " with an injected SYNC length: such a frame has no 20-bit status. Nothing sent.";
+    end if;
+    return "";
   end function;
 
 begin
@@ -241,6 +304,7 @@ begin
     variable v_msg_id_panel                           : t_msg_id_panel;
     variable v_request_idx                            : natural;
     variable v_request_config                         : t_xy2_bfm_config;
+    variable v_receive_config                         : t_xy2_bfm_config;
 
   begin
 
@@ -265,9 +329,18 @@ begin
       -- update vvc activity
       update_vvc_activity_register(global_trigger_vvc_activity_register, vvc_status, INACTIVE, entry_num_in_vvc_activity_register, C_EXECUTOR_ID, last_cmd_idx_executed, command_queue.is_empty(VOID), C_SCOPE);
 
+      -- p_stream may wait at a slot boundary for the next request; tell it when none follows in this time step
+      if command_queue.is_empty(VOID) then
+        stream_no_request <= stream_req.idx;
+      end if;
+
       -- 1. Set defaults, fetch command and log
       -------------------------------------------------------------------------
       work.td_vvc_entity_support_pkg.fetch_command_and_prepare_executor(v_cmd, command_queue, vvc_config, vvc_status, queue_is_increasing, executor_is_busy, C_VVC_LABELS);
+
+      if not is_stream_operation(v_cmd.operation) or stream_request_error(v_cmd) /= "" then
+        stream_no_request <= stream_req.idx;
+      end if;
 
       -- update vvc activity
       update_vvc_activity_register(global_trigger_vvc_activity_register, vvc_status, ACTIVE, entry_num_in_vvc_activity_register, C_EXECUTOR_ID, last_cmd_idx_executed, command_queue.is_empty(VOID), C_SCOPE);
@@ -291,8 +364,10 @@ begin
         -- VVC dedicated operations
         --===================================
 
-        when CONTROLLER_TRANSMIT | CONTROLLER_INSERT_GAP =>
-          if GC_ROLE = CONTROLLER then
+        when CONTROLLER_TRANSMIT | CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS | CONTROLLER_RECEIVE_STATUS | CONTROLLER_INSERT_GAP =>
+          if stream_request_error(v_cmd) /= "" then
+            alert(TB_ERROR, stream_request_error(v_cmd), C_SCOPE);
+          else
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
             -- p_stream starts the request at the next slot boundary; a posted slot is always sent. The error injection
             -- was copied into the command when the method was called.
@@ -300,22 +375,35 @@ begin
             v_request_config.error_injection := v_cmd.error_injection;
             v_request_idx                    := stream_req.idx + 1;
             stream_req                       <= (idx => v_request_idx, cmd => v_cmd, config => v_request_config);
-            wait until stream_ack = v_request_idx;
-            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
-          else
-            alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+            wait until stream_ack.idx = v_request_idx;
+            if is_status_operation(v_cmd.operation) then
+              v_result := stream_ack.status;
+              if v_cmd.data_routing /= TO_SB then
+                work.td_vvc_entity_support_pkg.store_result(result_queue => result_queue,
+                                                            cmd_idx      => v_cmd.cmd_idx,
+                                                            result       => v_result);
+              elsif stream_ack.sent then
+                xy2_vvc_sb.check_received(GC_INSTANCE_IDX, to_axis_words(v_result));
+              end if;
+              set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, v_result, COMPLETED, C_SCOPE);
+            else
+              set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
+            end if;
           end if;
 
         when SCAN_HEAD_RECEIVE =>
           if GC_ROLE = SCAN_HEAD then
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            -- p_status drives the status of every frame
+            v_receive_config                := vvc_config.bfm_config;
+            v_receive_config.status_enabled := false;
             xy2_scan_head_receive(words          => v_result,
                                   msg            => format_msg(v_cmd),
                                   xy2_if         => xy2_vvc_if,
                                   terminate_loop => terminate_current_cmd.is_active,
                                   scope          => C_SCOPE,
                                   msg_id_panel   => v_msg_id_panel,
-                                  config         => vvc_config.bfm_config);
+                                  config         => v_receive_config);
             if v_cmd.data_routing = TO_SB then
               xy2_vvc_sb.check_received(GC_INSTANCE_IDX, to_axis_words(v_result));
             else
@@ -331,6 +419,8 @@ begin
         when SCAN_HEAD_EXPECT =>
           if GC_ROLE = SCAN_HEAD then
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            v_receive_config                := vvc_config.bfm_config;
+            v_receive_config.status_enabled := false;
             xy2_scan_head_expect(words_exp      => v_cmd.words,
                                  msg            => format_msg(v_cmd),
                                  xy2_if         => xy2_vvc_if,
@@ -340,10 +430,43 @@ begin
                                  alert_level    => v_cmd.alert_level,
                                  scope          => C_SCOPE,
                                  msg_id_panel   => v_msg_id_panel,
-                                 config         => vvc_config.bfm_config);
+                                 config         => v_receive_config);
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
           else
             alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+          end if;
+
+        when SCAN_HEAD_TRANSMIT_STATUS =>
+          if GC_ROLE /= SCAN_HEAD then
+            alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
+          elsif not GC_STATUS_ENABLED then
+            alert(TB_ERROR, to_string(v_cmd.proc_call) & " needs the status channels, but GC_STATUS_ENABLED is false. " &
+                  "Nothing sent.", C_SCOPE);
+          elsif not status_is_raw(v_cmd.words) then
+            alert(TB_ERROR, to_string(v_cmd.proc_call) & ": status words are RAW on every axis in use. Nothing sent.", C_SCOPE);
+          else
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
+            -- A status armed by an earlier command goes out first
+            if status_req.idx /= status_taken then
+              log(vvc_config.bfm_config.id_for_bfm_wait, to_string(v_cmd.proc_call) & " waiting for the frame of the status sent before. " &
+                  format_command_idx(v_cmd), C_SCOPE, v_msg_id_panel);
+              if vvc_config.bfm_config.timeout = 0 ns then
+                wait until status_taken = status_req.idx or terminate_current_cmd.is_active = '1';
+              else
+                wait until status_taken = status_req.idx or terminate_current_cmd.is_active = '1' for vvc_config.bfm_config.timeout;
+              end if;
+            end if;
+            if status_req.idx = status_taken then
+              status_req <= (idx => status_req.idx + 1, cmd => v_cmd);
+            elsif terminate_current_cmd.is_active = '1' then
+              log(ID_TERMINATE_CMD, to_string(v_cmd.proc_call) & "=> terminated, nothing sent. " & format_command_idx(v_cmd),
+                  C_SCOPE, v_msg_id_panel);
+            else
+              alert(vvc_config.bfm_config.timeout_severity, to_string(v_cmd.proc_call) & "=> Failed. Timeout after " &
+                    to_string(vvc_config.bfm_config.timeout, ns) & ": the status sent before has not gone out. Nothing sent.",
+                    C_SCOPE);
+            end if;
+            set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
           end if;
 
         -- UVVM common operations
@@ -443,6 +566,10 @@ begin
     p_stream : process is
       variable v_last_positions : t_xy2_axis_words := (others => C_XY2_NO_WORD); -- last position word sent per axis
       variable v_repeating      : boolean          := false; -- repeat slots sent since the last requested slot
+      variable v_at_boundary    : boolean          := false; -- a status slot has ended at the current slot boundary
+      variable v_request_idx    : natural;
+      variable v_status         : t_xy2_received_axis_words;
+      variable v_sent           : boolean;
 
       -- SYNC and the channels in use '0': before the first slot and in gaps
       procedure drive_idle_lines is
@@ -530,20 +657,60 @@ begin
     begin
       drive_idle_lines;
       loop
-        wait until rising_edge(xy2_vvc_if.sendck);
-        if stream_req.idx /= stream_ack then
-          if stream_req.cmd.operation = CONTROLLER_INSERT_GAP then
-            send_gap(stream_req);
-          else
-            xy2_controller_transmit(words        => stream_req.cmd.words,
-                                    msg          => format_msg(stream_req.cmd),
-                                    xy2_if       => xy2_vvc_if,
-                                    scope        => C_SCOPE,
-                                    msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
-                                    config       => stream_req.config);
-            remember_positions(stream_req.cmd.words);
+        if not v_at_boundary then
+          wait until rising_edge(xy2_vvc_if.sendck);
+        end if;
+        v_at_boundary := false;
+        if stream_req.idx /= stream_ack.idx then
+          v_request_idx := stream_req.idx;
+          v_status      := C_NO_STATUS;
+          v_sent        := true;
+          case stream_req.cmd.operation is
+            when CONTROLLER_INSERT_GAP =>
+              send_gap(stream_req);
+            when CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS =>
+              xy2_controller_transmit_and_receive_status(words        => stream_req.cmd.words,
+                                                         status       => v_status,
+                                                         msg          => format_msg(stream_req.cmd),
+                                                         xy2_if       => xy2_vvc_if,
+                                                         scope        => C_SCOPE,
+                                                         msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
+                                                         config       => stream_req.config);
+              remember_positions(stream_req.cmd.words);
+            when CONTROLLER_RECEIVE_STATUS =>
+              -- A repeat slot that returns its status
+              if stream_has_started then
+                xy2_controller_transmit_and_receive_status(words        => v_last_positions,
+                                                           status       => v_status,
+                                                           msg          => format_msg(stream_req.cmd),
+                                                           xy2_if       => xy2_vvc_if,
+                                                           scope        => C_SCOPE,
+                                                           msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
+                                                           config       => stream_req.config);
+                v_repeating := false;
+              else
+                alert(TB_ERROR, to_string(stream_req.cmd.proc_call) & "=> No frames yet: the stream starts once every " &
+                      "axis in use has sent a position word. Nothing received." & add_msg_delimiter(format_msg(stream_req.cmd)),
+                      C_SCOPE);
+                v_sent := false;
+              end if;
+            when others =>
+              xy2_controller_transmit(words        => stream_req.cmd.words,
+                                      msg          => format_msg(stream_req.cmd),
+                                      xy2_if       => xy2_vvc_if,
+                                      scope        => C_SCOPE,
+                                      msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
+                                      config       => stream_req.config);
+              remember_positions(stream_req.cmd.words);
+          end case;
+          stream_ack <= (idx => v_request_idx, status => v_status, sent => v_sent);
+          -- A status slot returns at the next slot boundary, before the executor can post its next request: wait for
+          -- that request, or for the executor's report that none follows, without letting time pass
+          if is_status_operation(stream_req.cmd.operation) and to_x01(xy2_vvc_if.sendck) = '1' and
+             xy2_vvc_if.sendck'last_event = 0 ns then
+            wait until stream_req.idx /= v_request_idx or stream_no_request = v_request_idx;
+            v_at_boundary := true;
           end if;
-          stream_ack <= stream_req.idx;
         elsif stream_has_started then
           send_repeat_slot;
         else
@@ -552,6 +719,62 @@ begin
       end loop;
     end process p_stream;
   end generate g_stream;
+  --==========================================================================================
+
+  --==========================================================================================
+  -- Status frames (scan-head role with status channels)
+  -- - Drives the status lines of the axes in use '0' from time 0. At every frame start (the falling SENDCK edge that
+  --   samples bit 19, SYNC having risen since the previous sample) it drives the status armed by the executor, if any,
+  --   else bfm_config.default_status, for that frame.
+  -- - An invalid default status raises TB_ERROR once until it changes; frames are not driven while it is invalid.
+  --==========================================================================================
+  g_status : if GC_ROLE = SCAN_HEAD and GC_STATUS_ENABLED generate
+    p_status : process is
+      variable v_config          : t_xy2_bfm_config;
+      variable v_rejected        : boolean := false;  -- default status reported as invalid
+      variable v_rejected_status : t_xy2_axis_words;
+    begin
+      xy2_vvc_if.x_stat <= '0';
+      xy2_vvc_if.y_stat <= '0';
+      if GC_NUM_AXES > t_xy2_axis'pos(AXIS_Z) then
+        xy2_vvc_if.z_stat <= '0';
+      end if;
+      loop
+        wait until falling_edge(xy2_vvc_if.sendck);
+        if to_x01(xy2_vvc_if.sync) = '1' and xy2_vvc_if.sync'last_event < vvc_config.bfm_config.clock_period then
+          v_config                 := vvc_config.bfm_config;
+          v_config.num_axes        := GC_NUM_AXES;
+          v_config.status_enabled  := GC_STATUS_ENABLED;
+          v_config.id_for_bfm_wait := ID_NEVER;
+          if status_req.idx /= status_taken then
+            status_taken <= status_req.idx;
+            xy2_scan_head_transmit_status(status         => status_req.cmd.words,
+                                          msg            => format_msg(status_req.cmd),
+                                          xy2_if         => xy2_vvc_if,
+                                          terminate_loop => no_terminate,
+                                          scope          => C_SCOPE,
+                                          msg_id_panel   => get_msg_id_panel(status_req.cmd, vvc_config),
+                                          config         => v_config);
+          elsif status_is_raw(v_config.default_status) then
+            v_rejected          := false;
+            v_config.id_for_bfm := ID_NEVER;
+            xy2_scan_head_transmit_status(status         => v_config.default_status,
+                                          msg            => "default status",
+                                          xy2_if         => xy2_vvc_if,
+                                          terminate_loop => no_terminate,
+                                          scope          => C_SCOPE,
+                                          msg_id_panel   => vvc_config.msg_id_panel,
+                                          config         => v_config);
+          elsif not v_rejected or v_config.default_status /= v_rejected_status then
+            alert(TB_ERROR, "bfm_config.default_status " & to_string(v_config.default_status) & ": status words are RAW " &
+                  "on every axis in use. Status frames are not driven until it is valid.", C_SCOPE);
+            v_rejected        := true;
+            v_rejected_status := v_config.default_status;
+          end if;
+        end if;
+      end loop;
+    end process p_status;
+  end generate g_status;
   --==========================================================================================
 
 end architecture behave;

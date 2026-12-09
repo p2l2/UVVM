@@ -42,9 +42,12 @@ package transaction_pkg is
     TERMINATE_CURRENT_COMMAND,
     -- VVC local
     CONTROLLER_TRANSMIT,
+    CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS,
+    CONTROLLER_RECEIVE_STATUS,
     CONTROLLER_INSERT_GAP,
     SCAN_HEAD_RECEIVE,
-    SCAN_HEAD_EXPECT
+    SCAN_HEAD_EXPECT,
+    SCAN_HEAD_TRANSMIT_STATUS
   );
 
   -- Constants for the maximum sizes to use in this VVC, set in adaptations_pkg

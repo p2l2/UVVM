@@ -125,7 +125,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
-| REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued slots) | yes | `back_to_back_transmits`, `continuous_stream` |
+| REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued slots), 7 (VVC: also after status commands) | yes | `back_to_back_transmits`, `continuous_stream`, `status_commands` |
 | REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat slots of position words); 6 (injected errors never repeated, also while the setting stays in the configuration) | yes | `continuous_stream`, `error_injection` |
 | REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
 | REQ-015 Parity error injection | increment 2 (BFM), 6 (VVC: copied at call time) | yes | `parity_error_injection`, `error_injection` |
@@ -139,14 +139,14 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
 | REQ-033 Raw words | increment 1; 5b (not repeated, does not start the stream) | yes | `transmit_raw_words`, `continuous_stream` |
-| REQ-004 Clock rates | increment 3 (BFM) | yes | `clock_rates` |
+| REQ-004 Clock rates | increment 3 (BFM), 7 (VVC: 250 ns and 100 ns on link A, with status) | yes | `clock_rates`, `clock_reconfiguration` |
 | REQ-024 Clock period check | increment 4 | yes | `clock_period_check` |
 | REQ-026 Setup/hold check | increment 4 | yes | `setup_hold_check` |
 | REQ-027 Clock-stop check | increment 4 | yes | `clock_period_check` |
 | REQ-032 Gap check | increment 4 (BFM), 6 (through the VVC, default on, `NO_ALERT`) | yes | `gap_check`, `insert_gap` |
-| REQ-007 Status enable | increment 3 (BFM) | yes | `status_transfer` |
-| REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`) | yes | `status_transfer`, `clock_rates` |
-| REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect; the one-frame status command is VVC, increment 7) | yes | `status_transfer`, `clock_rates` |
+| REQ-007 Status enable | increment 3 (BFM), 7 (VVC: status commands raise `TB_ERROR` with status disabled, status lines undriven, passive scan head) | yes | `status_transfer`, `transmit_status_without_receive`, `status_disabled` |
+| REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`), 7 (VVC: transmit-and-receive-status and receive-status, back to back; `TO_SB` routing implemented, tested with the scoreboard in increment 8) | yes | `status_transfer`, `clock_rates`, `status_commands`, `clock_reconfiguration` |
+| REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect), 7 (BFM `xy2_scan_head_transmit_status`; VVC status process with the default status in every frame, transmit-status for one frame, consecutive ones in consecutive frames) | yes | `status_transfer`, `clock_rates`, `transmit_status_without_receive`, `status_commands`, `clock_reconfiguration` |
 
 ### 3.2 Increment 1 – BFM transfer
 
@@ -363,4 +363,4 @@ Mutations (`evidence/increment_6/mutate.py`, `run_mutations.sh`, one log each, `
 | Gap request sent as a transmit | `insert_gap` |
 | Gap ignores `terminate_current_cmd` | survives: terminate is tested in `framework_methods` (increment 8) |
 
-Decisions in this increment: D-72 (insert-gap completes at the falling edge of its last gap bit), D-73 (one `TB_ERROR` for a multicast transmit with error injection), both taken during implementation and pending review. Findings: F-035 (no broadcast for VVC-specific methods; design wording corrected), F-036 (ambiguous string literal in `check_value`).
+Decisions in this increment: D-72 (insert-gap completes at the falling edge of its last gap bit), D-73 (one `TB_ERROR` for a multicast transmit with error injection), both taken during implementation and approved by the user on 2026-12-09. Findings: F-035 (no broadcast for VVC-specific methods; design wording corrected), F-036 (ambiguous string literal in `check_value`).

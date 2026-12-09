@@ -43,6 +43,7 @@ architecture func of xy2_vvc_tb is
   -- Instances in the test harness
   constant C_CONTROLLER_A : natural := 1;
   constant C_SCAN_HEAD_A  : natural := 2;
+  constant C_OBSERVER_A   : natural := 3; -- passive scan head, status disabled
   constant C_CONTROLLER_B : natural := 4;
   constant C_SCAN_HEAD_B  : natural := 5;
   constant C_CONTROLLER_C : natural := 6;
@@ -95,6 +96,14 @@ architecture func of xy2_vvc_tb is
     xy2_axis_words(xy2_position_16(x"0A00"), xy2_position_16(x"0B00"), xy2_position_18("01" & x"0C00")),
     xy2_axis_words(xy2_position_18("10" & x"0D00"), xy2_position_16(x"0E00"), xy2_position_16(x"0F00"))
   );
+
+  -- Status words as raw line bits, bit 19 first; the first and the last bit differ between the words
+  constant C_STATUS_DEFAULT : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"A5A5A"), xy2_raw(x"5A5A5"));
+  constant C_STATUS_1       : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"F0F0F"), xy2_raw(x"0F0F0"));
+  constant C_STATUS_2       : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"12345"), xy2_raw(x"ABCDE"));
+  constant C_STATUS_CHANGED : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"FFFFF"), xy2_raw(x"00001"));
+  constant C_STATUS_3_AXES_DEFAULT : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"11111"), xy2_raw(x"22222"), xy2_raw(x"33333"));
+  constant C_STATUS_3_AXES         : t_xy2_axis_words := xy2_axis_words(xy2_raw(x"80001"), xy2_raw(x"C0003"), xy2_raw(x"E0007"));
 
   -- A 2-axis transmit to ALL_INSTANCES is rejected with TB_ERROR by the scan heads 2, 3, 5 and 7 (other role) and by
   -- controller B (no word for Z)
@@ -282,6 +291,7 @@ begin
     variable v_issue   : time;
     variable v_idx     : natural;
     variable v_first   : natural;
+    variable v_period  : time;
 
     -- Frames first + 1 to first + num_repeats on link A repeat the line bits of frame first, back to back; the next
     -- frame follows back to back with other words
@@ -806,6 +816,266 @@ begin
       xy2_controller_insert_gap(XY2_VVCT, C_SCAN_HEAD_A, 1, "insert-gap on a scan head");
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("insert-gap on a scan head");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "status_commands" then
+      log(ID_LOG_HDR, "Status lines of the axes in use '0' before the first frame", C_SCOPE);
+      wait for C_SLOT_TIME;             -- the clock runs, no frame yet
+      check_value(link_a.x_stat, '0', MATCH_EXACT, ERROR, "link A: X_STAT '0'", C_SCOPE);
+      check_value(link_a.y_stat, '0', MATCH_EXACT, ERROR, "link A: Y_STAT '0'", C_SCOPE);
+      check_value(link_a.z_stat, 'Z', MATCH_EXACT, ERROR, "link A: Z_STAT not driven with 2 axes", C_SCOPE);
+      check_value(link_b.z_stat, '0', MATCH_EXACT, ERROR, "link B: Z_STAT '0' with 3 axes", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: receive-status before the stream has started raises TB_ERROR", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "no frames yet");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_alerts("receive-status before the stream has started");
+      check_value(num_frames_a, 0, ERROR, "nothing sent", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link B, 3 axes: a second transmit-status waits for the frame of the first; timeout and terminate", C_SCOPE);
+      -- link B sends no frames yet
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.default_status := C_STATUS_3_AXES_DEFAULT;
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.timeout        := 10 us;  -- one slot, short for the test
+      v_start := now;
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_B, C_STATUS_3_AXES, "armed for the first frame");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      check_value(now, v_start, ERROR, "transmit-status completes at once", C_SCOPE);
+      increment_expected_alerts_and_stop_limit(ERROR, 1);
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_B, C_STATUS_3_AXES_DEFAULT, "no frame for the first status");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      check_alerts("timeout of the second transmit-status");
+      check_value(now - v_start, 10 us, ERROR, "the second transmit-status ends at the timeout", C_SCOPE);
+      v_start := now;
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_B, C_STATUS_3_AXES_DEFAULT, "terminated while waiting");
+      wait for 2 us;                    -- less than the timeout
+      terminate_current_command(XY2_VVCT, C_SCAN_HEAD_B);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      check_alerts("terminated transmit-status");
+      check_value(now - v_start, 2 us, ERROR, "terminate_current_command ends the wait", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.timeout := C_XY2_TIMEOUT_DEFAULT;
+      -- the first status is still armed and goes out in the first frame; then the default
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_B, C_PATH_3_AXES(0), "first frame");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_B);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_B, "next frame");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_B);
+      await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
+      fetch_result(XY2_VVCT, C_CONTROLLER_B, v_cmd_idx(0), v_result, "first frame");
+      check_words(v_result, C_STATUS_3_AXES, "link B, the armed status in the first frame");
+      fetch_result(XY2_VVCT, C_CONTROLLER_B, v_cmd_idx(1), v_result, "next frame");
+      check_words(v_result, C_STATUS_3_AXES_DEFAULT, "link B, the default status in the next frame");
+
+      log(ID_LOG_HDR, "Link A: the default status in every frame", C_SCOPE);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "start of the stream");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat slot");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first slot");
+      check_words(v_result, C_STATUS_DEFAULT, "default status of the first slot");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "repeat slot");
+      check_words(v_result, C_STATUS_DEFAULT, "default status of a repeat slot");
+      check_alerts("default status");
+
+      log(ID_LOG_HDR, "Link A: two transmit-status go out in consecutive frames; status commands and transmits stay back to back",
+          C_SCOPE);
+      -- in the middle of a repeat slot, so the next frame is the first queued slot
+      wait until rising_edge(link_a.sync);
+      wait for 7 * C_CLOCK_PERIOD;
+      v_issue := now;
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "first status");
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_2, "second status");
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot with the first status");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "slot with the second status");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat slot with the default status");
+      v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(3), "transmit after the status commands");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("consecutive status commands");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first status");
+      check_words(v_result, C_STATUS_1, "the first status in the first queued slot");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "second status");
+      check_words(v_result, C_STATUS_2, "the second status in the next slot");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(2), v_result, "default status");
+      check_words(v_result, C_STATUS_DEFAULT, "the default status again after them");
+      -- the three status slots and the transmit, then a repeat slot
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      await_frame(num_frames_a, v_first + 4);
+      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_SLOT_TIME, ERROR,
+                  "the first queued slot starts within one slot", C_SCOPE);
+      for i in 1 to 4 loop
+        check_value(frame(frames_a, num_frames_a, v_first + i).gap_bits, 0, ERROR, "frame " & to_string(i) & " back to back",
+                    C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, v_first + i).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
+                    i * C_SLOT_TIME, ERROR, "frame " & to_string(i) & " one slot time after the one before", C_SCOPE);
+      end loop;
+      -- the repeat slot of receive-status carries the second slot's words, the transmit after it other words
+      check_value(frame(frames_a, num_frames_a, v_first + 2).bits = frame(frames_a, num_frames_a, v_first + 1).bits, ERROR,
+                  "receive-status sends a repeat slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first + 3).bits /= frame(frames_a, num_frames_a, v_first + 2).bits, ERROR,
+                  "the transmit follows the receive-status directly", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: a delay after a status command holds the positions with repeat slots, without a gap", C_SCOPE);
+      v_issue := now;
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "status command before a delay");
+      -- starts at the slot boundary where the status command completes, ends half a bit period before the third
+      -- boundary after it
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_SLOT_TIME - C_CLOCK_PERIOD / 2, "three slots");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "after the delay");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      check_repeats(v_first, 3, "delay after a status command");
+      check_alerts("delay after a status command");
+
+      log(ID_LOG_HDR, "Link A: a changed default status from the next frame on", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_CHANGED;
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "changed default status");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "changed default status");
+      check_words(v_result, C_STATUS_CHANGED, "the changed default status");
+
+      log(ID_LOG_HDR, "Link A: an invalid default status raises TB_ERROR once until it changes", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status(AXIS_Y) := xy2_position_16(x"0001");
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      wait for 3 * C_SLOT_TIME;
+      check_alerts("invalid default status, reported once");
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status(AXIS_X) := xy2_command(code => x"01", param => x"02");
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      wait for 3 * C_SLOT_TIME;
+      check_alerts("another invalid default status");
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "valid default status again");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "valid default status again");
+      check_words(v_result, C_STATUS_DEFAULT, "the valid default status again");
+
+      log(ID_LOG_HDR, "Invalid status commands raise TB_ERROR", C_SCOPE);
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, xy2_axis_words(xy2_raw(x"00000"), xy2_position_16(x"0001")),
+                                    "position word on Y");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("transmit-status with a word other than RAW");
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_scan_head_transmit_status(XY2_VVCT, C_CONTROLLER_A, C_STATUS_1, "transmit-status on a controller");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_alerts("transmit-status on a controller");
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 2);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(0), "transmit-and-receive-status on a scan head");
+      xy2_controller_receive_status(XY2_VVCT, C_SCAN_HEAD_A, "receive-status on a scan head");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("controller status commands on a scan head");
+      -- the stream continues back to back after the rejected command
+      v_idx := num_frames_a;
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.sync_high_bit_periods := 18;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "with an injected SYNC length");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_alerts("transmit-and-receive-status with an injected SYNC length");
+      await_frame(num_frames_a, v_idx + 2);
+      for i in v_idx + 1 to v_idx + 2 loop
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat slots continue back to back", C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, i).sync_high_bits, C_XY2_SYNC_HIGH_BIT_PERIODS, ERROR,
+                    "nothing sent with the injected SYNC length", C_SCOPE);
+      end loop;
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "status_disabled" then
+      log(ID_LOG_HDR, "Link C: status commands raise TB_ERROR; the status lines stay undriven", C_SCOPE);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "first slot");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_C, C_PATH(0), "start of the stream");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 3);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_C, C_PATH(1), "transmit-and-receive-status");
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_C, "receive-status");
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_C, C_STATUS_1, "transmit-status");
+      await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      check_alerts("status commands with status disabled");
+      -- nothing was sent: the scan head still receives repeat slots of the first slot
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "repeat slot");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      for i in 1 to 3 loop
+        wait until falling_edge(link_c.sendck);
+        check_value(link_c.x_stat, 'Z', MATCH_EXACT, ERROR, "link C: X_STAT not driven", C_SCOPE);
+        check_value(link_c.y_stat, 'Z', MATCH_EXACT, ERROR, "link C: Y_STAT not driven", C_SCOPE);
+        check_value(link_c.z_stat, 'Z', MATCH_EXACT, ERROR, "link C: Z_STAT not driven", C_SCOPE);
+      end loop;
+      check_alerts("link C");
+
+      log(ID_LOG_HDR, "Link A: the passive scan head 3 receives the same slots as scan head 2 and drives nothing", C_SCOPE);
+      -- status with ones and zeros: a second driver on a status line would turn bits into 'X'
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
+      check_value(link_a.z_stat, 'Z', MATCH_EXACT, ERROR, "link A: Z_STAT not driven with 2 axes", C_SCOPE);
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "scan head 2");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_scan_head_receive(XY2_VVCT, C_OBSERVER_A, "passive scan head 3");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_OBSERVER_A);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot for both scan heads");
+      v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_OBSERVER_A, C_AWAIT_TIMEOUT);
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "scan head 2");
+      check_words(v_result, C_PATH(1), "scan head 2");
+      fetch_result(XY2_VVCT, C_OBSERVER_A, v_cmd_idx(1), v_result, "passive scan head 3");
+      check_words(v_result, C_PATH(1), "passive scan head 3");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(2), v_result, "status");
+      check_words(v_result, C_STATUS_DEFAULT, "status of scan head 2 only");
+      check_alerts("link A");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "clock_reconfiguration" then
+      for rate in 1 to 2 loop
+        if rate = 1 then
+          -- set during initialization, before the first rising SENDCK edge
+          v_period := 250 ns;
+        else
+          v_period := 100 ns;
+        end if;
+        log(ID_LOG_HDR, "Link A at " & to_string(v_period, ns), C_SCOPE);
+        shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.clock_period    := v_period;
+        shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.clock_high_time := v_period / 2;
+        shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.clock_period     := v_period;
+        -- the data changes on the rising edge, half a period after the sampling edge
+        shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.hold_time        :=
+          minimum(C_XY2_BFM_CONFIG_DEFAULT.hold_time, v_period / 2);
+        shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status   := C_STATUS_DEFAULT;
+        -- let the clock and the stream run at the new period before the scan head measures it; then start in the
+        -- middle of a slot, so the first queued slot is the next frame
+        wait until rising_edge(link_a.sendck);
+        wait for 2 * C_SLOT_TIME;
+        if rate > 1 then
+          wait until rising_edge(link_a.sync);
+          wait for 7 * v_period;
+        end if;
+        v_issue := now;
+        -- the status before the expects: they occupy the scan head's queue until their slots have been received
+        xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "status of the first slot");
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "first slot", max_receptions => 3);
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "second slot");
+        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "first slot");
+        v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "second slot");
+        v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+        await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+        await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+        check_alerts("link A at " & to_string(v_period, ns));
+        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first slot");
+        check_words(v_result, C_STATUS_1, "status of the first slot at " & to_string(v_period, ns));
+        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "second slot");
+        check_words(v_result, C_STATUS_DEFAULT, "status of the second slot at " & to_string(v_period, ns));
+        await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+        await_frame(num_frames_a, v_first + 1);
+        check_value(frame(frames_a, num_frames_a, v_first + 1).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
+                    C_XY2_WORD_LENGTH * v_period, ERROR, "one slot time at " & to_string(v_period, ns), C_SCOPE);
+      end loop;
 
     --============================================================================================================================
     else

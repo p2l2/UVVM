@@ -123,6 +123,33 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
+  -- As xy2_controller_transmit, and receives the status the scan head sends in the same frame: RAW words with the 20
+  -- bits of each status line in use. Completes at the rising SENDCK edge that samples status bit 0; queued slots stay
+  -- back to back. data_routing: NA stores the status in the result queue (fetch_result), TO_SB sends it to xy2_vvc_sb.
+  -- TB_ERROR, and nothing sent, with GC_STATUS_ENABLED = false or with an injected SYNC length (such a frame has no
+  -- 20-bit status).
+  procedure xy2_controller_transmit_and_receive_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words               : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
+  -- Receives the status of the next frame without new words: sends one repeat slot of the last position words and
+  -- returns its status as xy2_controller_transmit_and_receive_status. TB_ERROR before every axis in use has sent a
+  -- position word (there are no frames yet) and with GC_STATUS_ENABLED = false.
+  procedure xy2_controller_receive_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
   -- Holds SYNC low for num_bit_periods bit periods after the current slot, with SENDCK running and the channels '0'.
   -- With the parity bit of the slot before, SYNC is low for num_bit_periods + 1 bit periods. Afterwards the next
   -- transmit follows, or repeat slots if there is none. Completes at the falling SENDCK edge of the last gap bit.
@@ -135,7 +162,10 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
-  -- Scan-head role. Receives the first word slot whose bit 19 is sampled after the command starts. The protocol
+  -- Scan-head role. With GC_STATUS_ENABLED, every frame carries bfm_config.default_status (RAW words; otherwise
+  -- TB_ERROR, once until it changes) unless a status is armed by xy2_scan_head_transmit_status.
+
+  -- Receives the first word slot whose bit 19 is sampled after the command starts. The protocol
   -- checks of the BFM run while the command executes. data_routing: NA stores the received words in the result queue
   -- (fetch_result), TO_SB sends them (type and value) to xy2_vvc_sb.
   procedure xy2_scan_head_receive(
@@ -158,6 +188,21 @@ package vvc_methods_pkg is
     constant max_receptions      : in    natural        := 1;
     constant timeout             : in    time           := C_UNDEFINED_TIME;
     constant alert_level         : in    t_alert_level  := ERROR;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
+  -- Sends status (RAW words) in the next status frame only; afterwards bfm_config.default_status again. Completes at
+  -- once, so a receive or expect queued right after it receives that frame. If a status sent by an earlier call has not
+  -- gone out yet, it first waits until that status's frame has started, so consecutive calls go out in consecutive
+  -- frames; the wait ends at bfm_config.timeout (0 ns: no timeout) with an alert with timeout_severity, and with
+  -- terminate_current_command; the status is then not sent. TB_ERROR with GC_STATUS_ENABLED = false or a status word
+  -- other than RAW on an axis in use.
+  procedure xy2_scan_head_transmit_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant status              : in    t_xy2_axis_words;
+    constant msg                 : in    string;
     constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
@@ -196,6 +241,30 @@ package body vvc_methods_pkg is
   -- Methods dedicated to this VVC
   --==========================================================================================
 
+  -- The error injection of the instance at the time of the call, so that it applies to this slot even when the
+  -- configuration is set back before the command executes. ALL_INSTANCES has no single configuration to take it from:
+  -- none, and TB_ERROR if any instance has error injection set.
+  impure function error_injection_at_call(
+    constant vvc_instance_idx : integer;
+    constant proc_call        : string;
+    constant msg              : string;
+    constant scope            : string
+  ) return t_xy2_error_injection is
+  begin
+    if vvc_instance_idx = ALL_INSTANCES then
+      for idx in shared_xy2_vvc_config'range loop
+        if shared_xy2_vvc_config(idx).bfm_config.error_injection /= C_XY2_NO_ERROR_INJECTION then
+          alert(TB_ERROR, proc_call & "=> error injection is set in instance " & to_string(idx) &
+                ", but a transmit to ALL_INSTANCES is sent without error injection." & add_msg_delimiter(msg), scope);
+          exit;
+        end if;
+      end loop;
+    elsif vvc_instance_idx >= shared_xy2_vvc_config'low and vvc_instance_idx <= shared_xy2_vvc_config'high then
+      return shared_xy2_vvc_config(vvc_instance_idx).bfm_config.error_injection;
+    end if;
+    return C_XY2_NO_ERROR_INJECTION;
+  end function error_injection_at_call;
+
   procedure xy2_controller_transmit(
     signal   VVCT                : inout t_vvc_target_record;
     constant vvc_instance_idx    : in    integer;
@@ -207,27 +276,63 @@ package body vvc_methods_pkg is
     constant C_PROC_NAME       : string := "xy2_controller_transmit";
     constant C_PROC_CALL       : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words) & ")";
     variable v_msg_id_panel    : t_msg_id_panel := shared_msg_id_panel;
-    variable v_error_injection : t_xy2_error_injection := C_XY2_NO_ERROR_INJECTION;
+    variable v_error_injection : t_xy2_error_injection;
   begin
-    -- The error injection is taken now, so that it applies to this slot even when the configuration is set back before
-    -- the command executes. ALL_INSTANCES has no single configuration to take it from.
-    if vvc_instance_idx = ALL_INSTANCES then
-      for idx in shared_xy2_vvc_config'range loop
-        if shared_xy2_vvc_config(idx).bfm_config.error_injection /= C_XY2_NO_ERROR_INJECTION then
-          alert(TB_ERROR, C_PROC_CALL & "=> error injection is set in instance " & to_string(idx) &
-                ", but a transmit to ALL_INSTANCES is sent without error injection." & add_msg_delimiter(msg), scope);
-          exit;
-        end if;
-      end loop;
-    elsif vvc_instance_idx >= shared_xy2_vvc_config'low and vvc_instance_idx <= shared_xy2_vvc_config'high then
-      v_error_injection := shared_xy2_vvc_config(vvc_instance_idx).bfm_config.error_injection;
-    end if;
+    v_error_injection := error_injection_at_call(vvc_instance_idx, C_PROC_CALL, msg, scope);
     -- Create command by setting common global 'VVCT' signal record and dedicated VVC 'shared_vvc_cmd' record
     -- locking semaphore in set_general_target_and_command_fields to gain exclusive right to VVCT and shared_vvc_cmd
     -- semaphore gets unlocked in await_cmd_from_sequencer of the targeted VVC
     set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_TRANSMIT);
     shared_vvc_cmd.words               := words;
     shared_vvc_cmd.error_injection     := v_error_injection;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
+
+  procedure xy2_controller_transmit_and_receive_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant words               : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME       : string := "xy2_controller_transmit_and_receive_status";
+    constant C_PROC_CALL       : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words) &
+                                           ", " & to_string(data_routing) & ")";
+    variable v_msg_id_panel    : t_msg_id_panel := shared_msg_id_panel;
+    variable v_error_injection : t_xy2_error_injection;
+  begin
+    v_error_injection := error_injection_at_call(vvc_instance_idx, C_PROC_CALL, msg, scope);
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS);
+    shared_vvc_cmd.words               := words;
+    shared_vvc_cmd.error_injection     := v_error_injection;
+    shared_vvc_cmd.data_routing        := data_routing;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
+
+  procedure xy2_controller_receive_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant msg                 : in    string;
+    constant data_routing        : in    t_data_routing := NA;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_controller_receive_status";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(data_routing) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_RECEIVE_STATUS);
+    shared_vvc_cmd.data_routing        := data_routing;
     shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
     if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
       v_msg_id_panel := parent_msg_id_panel;
@@ -297,6 +402,27 @@ package body vvc_methods_pkg is
     shared_vvc_cmd.max_receptions      := max_receptions;
     shared_vvc_cmd.timeout             := timeout;
     shared_vvc_cmd.alert_level         := alert_level;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
+
+  procedure xy2_scan_head_transmit_status(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant status              : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_scan_head_transmit_status";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(status) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, SCAN_HEAD_TRANSMIT_STATUS);
+    shared_vvc_cmd.words               := status;
     shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
     if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
       v_msg_id_panel := parent_msg_id_panel;

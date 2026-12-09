@@ -39,7 +39,7 @@ package vvc_cmd_pkg is
   --==========================================================================================
   type t_vvc_cmd_record is record
     -- VVC dedicated fields
-    words                     : t_xy2_axis_words;      -- transmit: words to send; expect: expected words
+    words                     : t_xy2_axis_words;      -- transmit: words to send; expect: expected words; transmit status: status
     error_injection           : t_xy2_error_injection; -- transmit: as in the configuration when the method was called
     num_bit_periods           : natural;               -- insert gap: length in bit periods
     max_receptions            : natural;

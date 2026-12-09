@@ -295,6 +295,27 @@ package xy2_bfm_pkg is
     constant config         : in    t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT
   );
 
+  ------------------------------------------
+  -- xy2_scan_head_transmit_status
+  ------------------------------------------
+  -- Drives status (RAW words) on the status lines of the axes in use in one status frame, with the timing of
+  -- xy2_scan_head_receive, but without sampling the forward words and without any check. The frame is the one whose
+  -- bit 19 is sampled at the current time when called at the time of that falling SENDCK edge, otherwise the first
+  -- one whose bit 19 is sampled after the call; a caller can therefore choose the status at the start of the frame.
+  -- Returns at the falling edge where the last bit is sampled; the lines keep the last driven bit until the next status
+  -- frame. Each wait for a SENDCK edge ends at config.timeout after the call (0 ns: no timeout), then an alert with
+  -- config.timeout_severity; terminate_loop = '1' ends the wait for the frame. TB_ERROR, and nothing driven, with
+  -- config.status_enabled = false or a status word other than RAW on an axis in use.
+  procedure xy2_scan_head_transmit_status(
+    constant status         : in    t_xy2_axis_words;
+    constant msg            : in    string;
+    signal   xy2_if         : inout t_xy2_if;
+    signal   terminate_loop : in    std_logic;
+    constant scope          : in    string           := C_BFM_SCOPE;
+    constant msg_id_panel   : in    t_msg_id_panel   := shared_msg_id_panel;
+    constant config         : in    t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT
+  );
+
 end package xy2_bfm_pkg;
 
 --==========================================================================================
@@ -530,27 +551,38 @@ package body xy2_bfm_pkg is
     end case;
   end function status_value;
 
-  -- TB_ERROR for a default_status word other than RAW on an axis in use, when the status is driven
-  impure function default_status_is_valid(
-    constant config    : t_xy2_bfm_config;
+  -- TB_ERROR for a status word other than RAW on an axis in use; name is the status as the caller knows it
+  impure function status_is_valid(
+    constant status    : t_xy2_axis_words;
+    constant name      : string;
+    constant num_axes  : natural;
     constant proc_call : string;
     constant msg       : string;
     constant scope     : string
   ) return boolean is
     variable v_valid : boolean := true;
   begin
-    if not config.status_enabled then
-      return true;
-    end if;
     for axis in t_xy2_axis loop
-      if is_active(axis, config.num_axes) and config.default_status(axis).word_type /= RAW then
-        tb_error(proc_call & "=> config.default_status on axis " & axis_name(axis) & " is " &
-                 to_upper(t_xy2_word_type'image(config.default_status(axis).word_type)) & ", status words are RAW." &
+      if is_active(axis, num_axes) and status(axis).word_type /= RAW then
+        tb_error(proc_call & "=> " & name & " on axis " & axis_name(axis) & " is " &
+                 to_upper(t_xy2_word_type'image(status(axis).word_type)) & ", status words are RAW." &
                  add_msg_delimiter(msg), scope);
         v_valid := false;
       end if;
     end loop;
     return v_valid;
+  end function status_is_valid;
+
+  -- The default status is checked only when it is driven
+  impure function default_status_is_valid(
+    constant config    : t_xy2_bfm_config;
+    constant proc_call : string;
+    constant msg       : string;
+    constant scope     : string
+  ) return boolean is
+  begin
+    return not config.status_enabled or
+           status_is_valid(config.default_status, "config.default_status", config.num_axes, proc_call, msg, scope);
   end function default_status_is_valid;
 
   -- The status bit the scan head drives at sample number sample of a frame: bit 19 first, '0' after bit 0
@@ -599,6 +631,16 @@ package body xy2_bfm_pkg is
   begin
     return to_x01(xy2_if.sendck) = '1' and xy2_if.sendck'last_event = 0 ns;
   end function at_rising_edge;
+
+  -- A falling SENDCK edge at the current time that samples bit 19: SYNC has risen since the previous sample
+  function at_frame_start(
+    signal   xy2_if : in t_xy2_if;
+    constant config : in t_xy2_bfm_config
+  ) return boolean is
+  begin
+    return to_x01(xy2_if.sendck) = '0' and xy2_if.sendck'last_event = 0 ns and
+           to_x01(xy2_if.sync) = '1' and xy2_if.sync'last_event < config.clock_period;
+  end function at_frame_start;
 
   -- now + timeout; time'high for timeout 0 ns (no limit)
   impure function deadline_after(
@@ -1304,5 +1346,60 @@ package body xy2_bfm_pkg is
       end if;
     end loop;
   end procedure xy2_scan_head_expect;
+
+  procedure xy2_scan_head_transmit_status(
+    constant status         : in    t_xy2_axis_words;
+    constant msg            : in    string;
+    signal   xy2_if         : inout t_xy2_if;
+    signal   terminate_loop : in    std_logic;
+    constant scope          : in    string           := C_BFM_SCOPE;
+    constant msg_id_panel   : in    t_msg_id_panel   := shared_msg_id_panel;
+    constant config         : in    t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT
+  ) is
+    constant C_PROC_CALL    : string := "xy2_scan_head_transmit_status(" & to_string(status) & ")";
+    constant C_DEADLINE     : time   := deadline_after(config.timeout);
+    constant C_NO_CLOCK_MSG : string := C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) &
+                                        ", status frame not completed." & add_msg_delimiter(msg);
+    variable v_num_samples  : natural := 0;
+    variable v_found        : boolean;
+  begin
+    if not config.status_enabled then
+      tb_error(C_PROC_CALL & "=> config.status_enabled is false; no status sent." & add_msg_delimiter(msg), scope);
+      return;
+    elsif not status_is_valid(status, "status", config.num_axes, C_PROC_CALL, msg, scope) then
+      return;
+    end if;
+    if not at_frame_start(xy2_if, config) then
+      log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a status frame." & add_msg_delimiter(msg), scope, msg_id_panel);
+      loop
+        wait until falling_edge(xy2_if.sendck) or terminate_loop = '1' for C_DEADLINE - now;
+        if terminate_loop = '1' then
+          log(ID_TERMINATE_CMD, C_PROC_CALL & "=> terminated." & add_msg_delimiter(msg), scope, msg_id_panel);
+          return;
+        end if;
+        exit when at_frame_start(xy2_if, config);
+        if now >= C_DEADLINE then
+          alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
+          return;
+        end if;
+      end loop;
+    end if;
+    -- Status bit n at the sample of forward bit n, until the sample with SYNC low ends the frame
+    loop
+      for axis in t_xy2_axis loop
+        if is_active(axis, config.num_axes) then
+          drive_status(xy2_if, axis, status_bit(status(axis), v_num_samples));
+        end if;
+      end loop;
+      v_num_samples := v_num_samples + 1;
+      exit when to_x01(xy2_if.sync) /= '1';
+      wait_for_sendck_edge('0', xy2_if, C_DEADLINE, v_found);
+      if not v_found then
+        alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
+        return;
+      end if;
+    end loop;
+    log(config.id_for_bfm, C_PROC_CALL & "=> sent." & add_msg_delimiter(msg), scope, msg_id_panel);
+  end procedure xy2_scan_head_transmit_status;
 
 end package body xy2_bfm_pkg;

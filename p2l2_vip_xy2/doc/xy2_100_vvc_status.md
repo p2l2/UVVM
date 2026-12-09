@@ -2,12 +2,12 @@
 
 Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in-tree.
 
-## Current state (2026-12-03)
+## Current state (2026-12-09)
 
 | Field | Value |
 |-------|-------|
-| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 6: VVC error injection and gaps — implemented, **boundary: waiting for approval** |
-| Next step | Waiting for the user: approval of increment 6 (D-72, D-73, F-035 wording; design rev 0.24) and the user's commit. Then Stage 5.3 – Increment 7: VVC status — status commands (REQ-019, REQ-030), status process in the scan head, status disabled and passive observation (REQ-007), clock rates (REQ-004) |
+| Phase | Phase 5 – Implementation and verification: Stage 5.3 – Increment 7: VVC status — **in progress** |
+| Next step | **In progress — Stage 5.3 – Increment 7: VVC status (design rev 0.25, D-74…D-76 approved).** Done: source (`xy2_bfm_pkg` new `xy2_scan_head_transmit_status`; `vvc_methods_pkg` 3 status methods; `xy2_vvc` status process, same-step handshake, executor branches; `transaction_pkg` 3 operations), tests (`transmit_status_without_receive`, `status_commands`, `status_disabled`, `clock_reconfiguration`), NVC regression PASS 27/27 (`evidence/increment_7/`; the testbench changed after that run: delay-after-status step and idle-level check, so rerun and re-record `tested_state.txt`). Mutation run (`evidence/increment_7/mutate.py`, 16 mutations) was in progress; `no_report_when_queue_empty` hung (testbench waits `wait until rising_edge(link_a.sync)` without timeout, SENDCK keeps time running): bound those waits with `C_AWAIT_TIMEOUT` plus a check, rerun the mutations not yet in `mutation_summary.txt`. Remaining: implementation report rev 0.13 (header, REQ-006 row, new section 3.9 with the mutation table; feature rows already updated), then the increment 7 boundary (commit list: 5 src files, 2 tb files, 4 docs) |
 | Commit policy | The user commits all files; Claude never commits (stated 2026-12-01) |
 | Special request | Keep skill-improvement notes for a retrospective in memory `xy2-100-skill-retro.md` throughout the run; the user also invites questions about their opinion of the workflow during the run (2026-12-01) |
 
@@ -16,7 +16,7 @@ Workflow: `/uvvm-vip:create-vvc` (UVVM VVC Architect). Protocol ID `xy2_100`, in
 | Field | Value |
 |-------|-------|
 | Checkout / Git root | `/home/rhintersteininger/Repositories/p2l2/UVVM` (`origin git@github.com:p2l2/UVVM.git`) |
-| Branch / HEAD | `p2l2_vip_xy2` @ `a20c748f` (user commit of increment 5b, matches the tested state in `evidence/increment_5b/`; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
+| Branch / HEAD | `p2l2_vip_xy2` @ `d5a713f3` (user commit of increment 6, matches the tested state in `evidence/increment_6/`; base master `b38e32d0`); untracked `p2l2_vip_xy2/literature/` only |
 | UVVM version | `versions.txt`: uvvm_util v2.22.0, uvvm_vvc_framework v2.12.16; `CHANGES.TXT` v2 2026.10.27 |
 | VIP dir / library | `p2l2_vip_xy2/`, library `p2l2_vip_xy2`, VVC name `xy2` (renamed from `p2l2_vip_xy2_100` on 2026-12-01; workflow files keep the `xy2_100_` prefix) |
 | `<doc_dir>` | `p2l2_vip_xy2/doc/` — workflow documents are committed and shipped |
@@ -43,8 +43,8 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | Artifact | Path | Revision / status |
 |----------|------|-------------------|
 | Protocol spec | `xy2_100_spec.md` | 0.5, APPROVED 2026-12-01 (sources S1–S6, no open assumptions) |
-| Design | `xy2_100_vvc_design.md` | 0.24, Phases 2–4 APPROVED; D-58…D-71 approved; D-72, D-73 and the F-035 wording correction pending (increment 6 boundary) |
-| Findings log | `xy2_100_vvc_findings.md` | F-001…F-036 |
+| Design | `xy2_100_vvc_design.md` | 0.25, Phases 2–4 APPROVED; D-58…D-73 approved; rev 0.25 (D-74…D-76, change after approval of Phases 2 and 3) approved 2026-12-09 |
+| Findings log | `xy2_100_vvc_findings.md` | F-001…F-039 |
 | Implementation report | `xy2_100_vvc_implementation_report.md` | 0.12, sections 1–3 (increments 1–6: NVC PASS, 23 test cases) |
 | Skeleton evidence | `evidence/stage5_1_generator/` | untouched generator output, answers, NVC compile log (PASS) |
 | Stage 5.2 evidence | `evidence/stage5_2/` | NVC regression log, tested state (HEAD `60db1397` + uncommitted files) |
@@ -65,7 +65,7 @@ first); HDLRegression 1.6.0 PASS; VSG 3.29.0 PASS; Python 3.14.10 PASS; sphinx-b
 | 2 – VVC features | APPROVED 2026-12-01 (design rev 0.5, 29 features) |
 | 3 – VVC architecture | APPROVED 2026-12-02 (design rev 0.8, incl. feature changes U-12, REQ-011/015/017/019/027, new REQ-033); change after approval D-71 (stream/status processes) APPROVED 2026-12-03 (rev 0.23) |
 | 4 – Testbench architecture | APPROVED 2026-12-02 (design rev 0.10; Q-16 a) |
-| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increments 1–4 APPROVED 2026-12-02 (D-58…D-65); increment 5a APPROVED 2026-12-03 (D-66…D-68); increment 5b APPROVED 2026-12-03 (D-70, D-71; REQ-014 start rule kept as is); increment 6 implemented 2026-12-03, approval pending; committed as `d649fb24`, `02d10567`, `36acbe82`, `a9fde8c0`, `943ed759`, `a20c748f` |
+| 5 – Implementation and verification | Started 2026-12-02 (increments, mode and shared-file scope approved, design rev 0.11); Stage 5.1 APPROVED 2026-12-02 (design rev 0.12, D-54…D-56); Stage 5.2 APPROVED 2026-12-02 (D-57); increments 1–4 APPROVED 2026-12-02 (D-58…D-65); increment 5a APPROVED 2026-12-03 (D-66…D-68); increment 5b APPROVED 2026-12-03 (D-70, D-71; REQ-014 start rule kept as is); increment 6 APPROVED 2026-12-09 (D-72, D-73, F-035 wording); committed as `d649fb24`, `02d10567`, `36acbe82`, `a9fde8c0`, `943ed759`, `a20c748f`, `d5a713f3` |
 
 ## Open items
 
