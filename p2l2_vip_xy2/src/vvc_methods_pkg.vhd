@@ -169,12 +169,12 @@ package vvc_methods_pkg is
 
   -- Receives the first frame whose bit 19 is sampled after the command starts. The protocol
   -- checks of the BFM run while the command executes. data_routing: NA stores the received words in the result queue
-  -- (fetch_result), TO_SB sends them (type and value) to xy2_vvc_sb.
+  -- (fetch_result), TO_SB sends them (type and value) to xy2_vvc_sb; a receive that gets no frame sends nothing.
   -- With shared_xy2_vvc_config(idx).skip_unchanged_frames, frames equal (line bits on every axis) to the frame the
   -- previous receive returned are skipped (an expect does not change that reference), so a position held by repeat
   -- frames is returned once. The comparison is by content: a frame the controller sends again with the same words is
-  -- skipped as well, since on the lines it cannot be told from a repeat frame. The first receive after the start, or after the option was off for a command, has no
-  -- reference and returns the next frame. The skipped frames count against bfm_config.timeout: set it above the longest
+  -- skipped as well, since on the lines it cannot be told from a repeat frame. The first receive after the start, or
+  -- after the option was off for a command, has no reference and returns the next frame. The skipped frames count against bfm_config.timeout: set it above the longest
   -- time the controller holds one position.
   procedure xy2_scan_head_receive(
     signal   VVCT                : inout t_vvc_target_record;
@@ -185,8 +185,8 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
-  -- Scan-head role. Receives frames until one matches words_exp (type and value on the num_axes axes), skipping
-  -- up to max_receptions frames (0 = any number until the timeout); then an alert with alert_level. timeout:
+  -- Scan-head role. Receives frames until one matches words_exp (type and value on the num_axes axes), at most
+  -- max_receptions frames including the matching one (0 = any number until the timeout); then an alert with alert_level. timeout:
   -- C_UNDEFINED_TIME = bfm_config.timeout, 0 ns = no timeout.
   procedure xy2_scan_head_expect(
     signal   VVCT                : inout t_vvc_target_record;
@@ -487,28 +487,17 @@ package body vvc_methods_pkg is
     constant transaction_status           : in t_transaction_status;
     constant scope                        : in string := C_VVC_CMD_SCOPE_DEFAULT
   ) is
-    -- The decoded words of each axis
-    function to_words(
-      constant received : t_vvc_result
-    ) return t_xy2_axis_words is
-      variable v_words : t_xy2_axis_words;
-    begin
-      for axis in received'range loop
-        v_words(axis) := received(axis).word;
-      end loop;
-      return v_words;
-    end function to_words;
   begin
     case vvc_cmd.operation is
       -- vvc_result is the status; for receive-status vvc_cmd.words holds the words of the repeat frame
       when CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS | CONTROLLER_RECEIVE_STATUS =>
         vvc_transaction_info_group.bt.words              := vvc_cmd.words;
-        vvc_transaction_info_group.bt.status             := to_words(vvc_result);
+        vvc_transaction_info_group.bt.status             := to_axis_words(vvc_result);
         vvc_transaction_info_group.bt.transaction_status := transaction_status;
         gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
 
       when SCAN_HEAD_RECEIVE =>
-        vvc_transaction_info_group.bt.words              := to_words(vvc_result);
+        vvc_transaction_info_group.bt.words              := to_axis_words(vvc_result);
         vvc_transaction_info_group.bt.transaction_status := transaction_status;
         gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
 

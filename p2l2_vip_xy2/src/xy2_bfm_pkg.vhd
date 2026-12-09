@@ -77,6 +77,13 @@ package xy2_bfm_pkg is
 
   type t_xy2_received_axis_words is array (t_xy2_axis) of t_xy2_received_word;
 
+  -- Nothing received on this axis
+  constant C_XY2_NO_RECEIVED_WORD : t_xy2_received_word := (
+    word         => C_XY2_NO_WORD,
+    line_bits    => (others => '0'),
+    parity_error => false
+  );
+
   -- Error injection for one word
   type t_xy2_word_error is record
     invert_parity     : boolean;                       -- send the inverted parity bit
@@ -200,6 +207,11 @@ package xy2_bfm_pkg is
   function to_string(
     constant words : t_xy2_received_axis_words
   ) return string;
+
+  -- Type and value of each received word, as expect and the scoreboard compare them
+  function to_axis_words(
+    constant received : t_xy2_received_axis_words
+  ) return t_xy2_axis_words;
 
   ------------------------------------------
   -- xy2_controller_transmit
@@ -355,12 +367,6 @@ package body xy2_bfm_pkg is
   subtype t_line_bits is std_ulogic_vector(C_XY2_WORD_LENGTH - 1 downto 0);
   type t_line_bits_array is array (t_xy2_axis) of t_line_bits;
 
-  constant C_NO_RECEIVED_WORD : t_xy2_received_word := (
-    word         => C_XY2_NO_WORD,
-    line_bits    => (others => '0'),
-    parity_error => false
-  );
-
   type t_receive_outcome is (RECEIVED, TIMED_OUT, TERMINATED);
 
   function axis_name(
@@ -450,7 +456,7 @@ package body xy2_bfm_pkg is
   function decode(
     constant bits : t_line_bits
   ) return t_xy2_received_word is
-    variable v_received  : t_xy2_received_word := C_NO_RECEIVED_WORD;
+    variable v_received  : t_xy2_received_word := C_XY2_NO_RECEIVED_WORD;
     variable v_even      : boolean;
   begin
     v_received.line_bits := bits;
@@ -610,12 +616,13 @@ package body xy2_bfm_pkg is
     end loop;
   end procedure sample_status;
 
-  -- Sampled status bits as received status words: RAW on the axes in use, NO_WORD beyond
-  function status_words(
+  -- Sampled line bits as received words without decoding (status words, frames with a framing error): RAW on the axes
+  -- in use, NO_WORD beyond
+  function raw_words(
     constant bits     : t_line_bits_array;
     constant num_axes : natural
   ) return t_xy2_received_axis_words is
-    variable v_words : t_xy2_received_axis_words := (others => C_NO_RECEIVED_WORD);
+    variable v_words : t_xy2_received_axis_words := (others => C_XY2_NO_RECEIVED_WORD);
   begin
     for axis in t_xy2_axis loop
       if is_active(axis, num_axes) then
@@ -623,7 +630,7 @@ package body xy2_bfm_pkg is
       end if;
     end loop;
     return v_words;
-  end function status_words;
+  end function raw_words;
 
   -- A rising SENDCK edge at the current time: a transmit called here starts at this edge
   function at_rising_edge(
@@ -724,7 +731,8 @@ package body xy2_bfm_pkg is
     return v_since;
   end function time_since_line_change;
 
-  -- Remembers a falling SYNC transition that ended a frame, for the gap check
+  -- Remembers a falling SYNC transition that ended a frame, for the gap check. 'last_event is time'high until a signal's
+  -- first event, so the guard keeps now - 'last_event in range.
   procedure track_sync_fall(
     variable checks : inout t_line_checks;
     signal   xy2_if : in    t_xy2_if
@@ -746,7 +754,8 @@ package body xy2_bfm_pkg is
                                           last_fall => now, hold_pending => false, setup_violated => false,
                                           sync_fall => now, after_frame => false);
   begin
-    -- only real edges: at time 0 SENDCK may go from 'U' or 'Z' to '0'
+    -- only real edges: 'last_event is time'high before the first event, and at time 0 SENDCK may go from 'U' or 'Z'
+    -- to '0'
     if xy2_if.sendck'last_event <= now and to_x01(xy2_if.sendck'last_value) /= to_x01(xy2_if.sendck) and
        to_x01(xy2_if.sendck'last_value) /= 'X' then
       if to_x01(xy2_if.sendck) = '1' then
@@ -917,7 +926,7 @@ package body xy2_bfm_pkg is
     variable v_sync_high   : natural           := 0;
     variable v_word        : t_xy2_received_word;
   begin
-    words := (others => C_NO_RECEIVED_WORD);
+    words := (others => C_XY2_NO_RECEIVED_WORD);
     init_line_checks(v_checks, xy2_if, config);
     -- Each SENDCK edge until the frame has ended. terminate_loop ends only the wait for bit 19; a started frame is
     -- always completed.
@@ -926,12 +935,12 @@ package body xy2_bfm_pkg is
         for next_check_time(v_checks, deadline, config) - now;
       track_sync_fall(v_checks, xy2_if);
       if rising_edge(xy2_if.sendck) then
-        check_hold(v_checks, xy2_if, false, proc_call, msg, scope, config);
+        check_hold(v_checks, xy2_if, at_next_fall => false, proc_call => proc_call, msg => msg, scope => scope, config => config);
         check_period(v_checks, proc_call, msg, scope, config);
       elsif falling_edge(xy2_if.sendck) then
-        check_hold(v_checks, xy2_if, true, proc_call, msg, scope, config);
+        check_hold(v_checks, xy2_if, at_next_fall => true, proc_call => proc_call, msg => msg, scope => scope, config => config);
         check_setup(v_checks, xy2_if, proc_call, msg, scope, config);
-        if not v_in_frame and to_x01(xy2_if.sync) = '1' and xy2_if.sync'last_event < config.clock_period then
+        if not v_in_frame and at_frame_start(xy2_if, config) then
           check_gap(v_checks, xy2_if, proc_call, msg, scope, config);
           v_in_frame := true;
         end if;
@@ -955,7 +964,7 @@ package body xy2_bfm_pkg is
           v_sync_high := v_sync_high + 1;
         end if;
       else
-        check_hold(v_checks, xy2_if, false, proc_call, msg, scope, config);
+        check_hold(v_checks, xy2_if, at_next_fall => false, proc_call => proc_call, msg => msg, scope => scope, config => config);
         check_clock_stop(v_checks, proc_call, msg, scope, config);
         if terminate_loop = '1' and not v_in_frame then
           outcome := TERMINATED;
@@ -975,11 +984,7 @@ package body xy2_bfm_pkg is
         alert(config.framing_error_severity, proc_call & "=> Framing error: SYNC sampled as '" & to_string(xy2_if.sync) &
               "' after " & to_string(v_sync_high) & " bit periods high." & add_msg_delimiter(msg), scope);
       end if;
-      for axis in t_xy2_axis loop
-        if is_active(axis, config.num_axes) then
-          words(axis) := (word => (word_type => RAW, value => v_bits(axis)), line_bits => v_bits(axis), parity_error => false);
-        end if;
-      end loop;
+      words := raw_words(v_bits, config.num_axes);
       return;
     end if;
     for axis in t_xy2_axis loop
@@ -1000,6 +1005,17 @@ package body xy2_bfm_pkg is
       end if;
     end loop;
   end procedure receive_frame;
+
+  -- Appended to the completion log of a transmit
+  function injection_note(
+    constant config : t_xy2_bfm_config
+  ) return string is
+  begin
+    if config.error_injection = C_XY2_NO_ERROR_INJECTION then
+      return "";
+    end if;
+    return " with error injection";
+  end function injection_note;
 
   -- One frame, from the rising SENDCK edge at the current time if there is one, else from the next one. With
   -- receive_status, also samples the status lines of the axes in use on the rising edges (status bit n with the SYNC
@@ -1022,11 +1038,11 @@ package body xy2_bfm_pkg is
                                         to_string(config.timeout, ns) & "." & add_msg_delimiter(msg);
     variable v_bits         : t_line_bits_array;
     variable v_status_bits  : t_line_bits_array := (others => (others => 'U'));
-    variable v_found        : boolean;
+    variable v_found        : boolean := true;  -- false once a SENDCK edge did not come
     variable v_bit          : std_ulogic;
   begin
     completed := false;
-    status    := (others => C_NO_RECEIVED_WORD);
+    status    := (others => C_XY2_NO_RECEIVED_WORD);
     if not words_are_valid(words, config.num_axes, proc_call, msg, scope) then
       return;
     end if;
@@ -1043,11 +1059,7 @@ package body xy2_bfm_pkg is
     for frame_bit in 0 to C_SYNC_HIGH loop
       if frame_bit > 0 or not at_rising_edge(xy2_if) then
         wait_for_sendck_edge('1', xy2_if, deadline_after(config.timeout), v_found);
-        if not v_found then
-          alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
-          status := status_words(v_status_bits, config.num_axes);
-          return;
-        end if;
+        exit when not v_found;
       end if;
       if receive_status and frame_bit > 0 then
         sample_status(v_status_bits, xy2_if, frame_bit - 1);
@@ -1068,7 +1080,9 @@ package body xy2_bfm_pkg is
       end loop;
     end loop;
     -- The scan head samples the last bit here
-    wait_for_sendck_edge('0', xy2_if, deadline_after(config.timeout), v_found);
+    if v_found then
+      wait_for_sendck_edge('0', xy2_if, deadline_after(config.timeout), v_found);
+    end if;
     -- and changes status bit 0, which is sampled on the next rising edge
     if v_found and receive_status then
       wait_for_sendck_edge('1', xy2_if, deadline_after(config.timeout), v_found);
@@ -1077,7 +1091,7 @@ package body xy2_bfm_pkg is
       end if;
     end if;
     if receive_status then
-      status := status_words(v_status_bits, config.num_axes);
+      status := raw_words(v_status_bits, config.num_axes);
     end if;
     if not v_found then
       alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
@@ -1189,13 +1203,20 @@ package body xy2_bfm_pkg is
   function to_string(
     constant words : t_xy2_received_axis_words
   ) return string is
+  begin
+    return to_string(to_axis_words(words));
+  end function to_string;
+
+  function to_axis_words(
+    constant received : t_xy2_received_axis_words
+  ) return t_xy2_axis_words is
     variable v_words : t_xy2_axis_words;
   begin
     for axis in t_xy2_axis loop
-      v_words(axis) := words(axis).word;
+      v_words(axis) := received(axis).word;
     end loop;
-    return to_string(v_words);
-  end function to_string;
+    return v_words;
+  end function to_axis_words;
 
   --==========================================================================================
   -- BFM procedures
@@ -1213,13 +1234,18 @@ package body xy2_bfm_pkg is
     variable v_completed : boolean;
   begin
     log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for the next rising SENDCK edge." & add_msg_delimiter(msg), scope, msg_id_panel);
-    transmit_frame(words, false, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
-    if not v_completed then
-      return;
-    elsif config.error_injection = C_XY2_NO_ERROR_INJECTION then
-      log(config.id_for_bfm, C_PROC_CALL & " completed." & add_msg_delimiter(msg), scope, msg_id_panel);
-    else
-      log(config.id_for_bfm, C_PROC_CALL & " completed with error injection." & add_msg_delimiter(msg), scope, msg_id_panel);
+    transmit_frame(words          => words,
+                   receive_status => false,
+                   status         => v_status,  -- not used: no status is sampled
+                   completed      => v_completed,
+                   xy2_if         => xy2_if,
+                   proc_call      => C_PROC_CALL,
+                   msg            => msg,
+                   scope          => scope,
+                   config         => config);
+    if v_completed then
+      log(config.id_for_bfm, C_PROC_CALL & " completed" & injection_note(config) & "." & add_msg_delimiter(msg), scope,
+          msg_id_panel);
     end if;
   end procedure xy2_controller_transmit;
 
@@ -1233,7 +1259,7 @@ package body xy2_bfm_pkg is
     constant config       : in    t_xy2_bfm_config := C_XY2_BFM_CONFIG_DEFAULT
   ) is
     constant C_PROC_CALL : string := "xy2_controller_transmit_and_receive_status(" & to_string(words) & ")";
-    variable v_status    : t_xy2_received_axis_words := (others => C_NO_RECEIVED_WORD);
+    variable v_status    : t_xy2_received_axis_words := (others => C_XY2_NO_RECEIVED_WORD);
     variable v_completed : boolean;
   begin
     status := v_status;
@@ -1248,14 +1274,18 @@ package body xy2_bfm_pkg is
       return;
     end if;
     log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for the next rising SENDCK edge." & add_msg_delimiter(msg), scope, msg_id_panel);
-    transmit_frame(words, true, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
+    transmit_frame(words          => words,
+                   receive_status => true,
+                   status         => v_status,
+                   completed      => v_completed,
+                   xy2_if         => xy2_if,
+                   proc_call      => C_PROC_CALL,
+                   msg            => msg,
+                   scope          => scope,
+                   config         => config);
     status := v_status;
-    if not v_completed then
-      return;
-    elsif config.error_injection = C_XY2_NO_ERROR_INJECTION then
-      log(config.id_for_bfm, C_PROC_CALL & "=> status " & to_string(v_status) & "." & add_msg_delimiter(msg), scope, msg_id_panel);
-    else
-      log(config.id_for_bfm, C_PROC_CALL & "=> status " & to_string(v_status) & ", with error injection." &
+    if v_completed then
+      log(config.id_for_bfm, C_PROC_CALL & "=> status " & to_string(v_status) & injection_note(config) & "." &
           add_msg_delimiter(msg), scope, msg_id_panel);
     end if;
   end procedure xy2_controller_transmit_and_receive_status;
@@ -1273,7 +1303,7 @@ package body xy2_bfm_pkg is
     variable v_words     : t_xy2_received_axis_words;
     variable v_outcome   : t_receive_outcome;
   begin
-    words := (others => C_NO_RECEIVED_WORD);
+    words := (others => C_XY2_NO_RECEIVED_WORD);
     if not default_status_is_valid(config, C_PROC_CALL, msg, scope) then
       return;
     end if;
@@ -1359,7 +1389,7 @@ package body xy2_bfm_pkg is
   ) is
     constant C_PROC_CALL    : string := "xy2_scan_head_transmit_status(" & to_string(status) & ")";
     constant C_DEADLINE     : time   := deadline_after(config.timeout);
-    constant C_NO_CLOCK_MSG : string := C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) &
+    constant C_TIMEOUT_MSG  : string := C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) &
                                         ", status frame not completed." & add_msg_delimiter(msg);
     variable v_num_samples  : natural := 0;
     variable v_found        : boolean;
@@ -1380,7 +1410,7 @@ package body xy2_bfm_pkg is
         end if;
         exit when at_frame_start(xy2_if, config);
         if now >= C_DEADLINE then
-          alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
+          alert(config.timeout_severity, C_TIMEOUT_MSG, scope);
           return;
         end if;
       end loop;
@@ -1396,7 +1426,7 @@ package body xy2_bfm_pkg is
       exit when to_x01(xy2_if.sync) /= '1';
       wait_for_sendck_edge('0', xy2_if, C_DEADLINE, v_found);
       if not v_found then
-        alert(config.timeout_severity, C_NO_CLOCK_MSG, scope);
+        alert(config.timeout_severity, C_TIMEOUT_MSG, scope);
         return;
       end if;
     end loop;

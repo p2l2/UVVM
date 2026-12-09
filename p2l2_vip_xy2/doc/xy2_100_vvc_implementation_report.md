@@ -2,8 +2,8 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.15 |
-| State | Stage 5.4 – Integration and verification report: shared files applied; compile all and context PASS; full regression PASS on NVC and GHDL (31 test cases each); VSG 0 violations; Questa NOT RUN (only at the very end, by user decision) |
+| Revision | 0.16 |
+| State | Stage 5.5 – Implementation audit: audit fixes applied (section 5); full regression PASS on NVC and GHDL (31 test cases each); VSG 0 violations; Questa NOT RUN (only at the very end, by user decision). Stage 5.4 results (section 4) are for HEAD `43752bdc` |
 | Design | `xy2_100_vvc_design.md` rev 0.28 |
 | Base | `p2l2_vip_xy2` @ `02c9ad96` (increments 1–8 committed) + the Stage 5.4 changes in section 4.2 |
 
@@ -134,7 +134,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-018 Insert gap | increment 6 | yes | `insert_gap` |
 | REQ-021 Expect | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-022 Word-error alert | increments 2 and 4 (`'X'`/`'Z'` samples); 8 (severity from `shared_xy2_vvc_config` through the VVC) | yes | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words`, `invalid_line_levels`, `scan_head_checks` |
-| REQ-023 Scoreboard (`TO_SB`) | increment 8 (scan-head receive, also from a passive scan head; controller status) | yes | `scoreboard` |
+| REQ-023 Scoreboard (`TO_SB`) | increment 8 (scan-head receive, also from a passive scan head; controller status); Stage 5.5 (a receive without a frame sends nothing, D-82) | yes | `scoreboard`, `status_commands` |
 | REQ-025 Framing alert | increments 2 and 4 (SYNC `'X'`); 8 (severity through the VVC) | yes | `sync_length_error_injection`, `invalid_line_levels`, `scan_head_checks` |
 | REQ-028 Receive timeout | increment 2; 8 (VVC receive without frames, and with `skip_unchanged_frames` counting the skipped frames) | yes | `receive_timeout`, `expect_match_and_mismatch`, `stream_reception` |
 | REQ-031 Receiving from a stream: (a) skip in expect (`max_receptions`), (b) `skip_unchanged_frames` | (a) increment 2, 8 (through the VVC over a repeating stream); (b) increment 8 | yes | `expect_match_and_mismatch`, `stream_reception`, `scoreboard` |
@@ -417,7 +417,7 @@ Decisions in this increment: D-74 (public BFM procedure `xy2_scan_head_transmit_
 **Testbench** (`xy2_vvc_tb.vhd`):
 - Transaction Info recorder for controller A and scan head A (`record_transactions`, a copy of the record at every trigger pulse) and `check_transaction`.
 - `stream_reception`: expect with `max_receptions = 0` over four positions held by repeat frames; receive with `skip_unchanged_frames`: the first receive returns the next frame, an expect between two receives does not change the reference, the repeat frames of a position are skipped; a receive after the option was off for a command has no reference; the skipped frames count against `bfm_config.timeout` (alert between 5 and 6 frame times after the start, nothing returned); a receive started inside a frame returns the next frame; link C without frames: receive times out with and without the option.
-- `scoreboard`: receive with `TO_SB` on scan head 2 and the passive scan head 3, with `skip_unchanged_frames`, each of four positions matched once; controller transmit-and-receive-status and receive-status with `TO_SB`; a mismatch is reported and counted.
+- `scoreboard`: receive with `TO_SB` on scan head 2 and the passive scan head 3, with `skip_unchanged_frames`, each of four positions matched once; controller transmit-and-receive-status and receive-status with `TO_SB`; a mismatch is reported and counted; a receive with `TO_SB` that times out leaves the counters unchanged (Stage 5.5).
 - `scan_head_checks`: word-error severity `WARNING` and framing severity `NOTE` from `shared_xy2_vvc_config` (one alert each); link C at 400 ns against an expected 500 ns: no alert with `NO_ALERT`, `WARNING` alerts with `WARNING`.
 - `framework_methods`: Transaction Info: two updates (`IN_PROGRESS`, `COMPLETED`) per command with the fields of design 5.4, none for repeat frames or default status frames, for four controller and three scan-head commands; `terminate_current_command` ends `insert_delay`, an insert-gap (the next frame follows after 20 to 41 gap bits instead of 100) and a waiting receive with and without `skip_unchanged_frames`, without alert; a frame that has started is sent completely; `flush_command_queue` removes queued frames and the stream keeps repeating back to back; multicast `insert_delay`/`await_completion` with `ALL_INSTANCES`, broadcast `insert_delay` and `terminate_all_commands` (F-042: the broadcast `await_completion` is not supported by current VVCs; the test awaits with `ALL_INSTANCES`).
 
@@ -530,4 +530,55 @@ Signals for the wave window:
 
 - Questa: compile, regression and the `.do` scripts NOT RUN until the very end.
 - Documentation (`doc/source/vip_xy2.rst`, index entry, `doc/xy2_*.html` redirects): Phase 6.
-- Implementation audit: Stage 5.5.
+- Implementation audit: done, see section 5 and `xy2_100_vvc_implementation_audit.md`.
+
+## 5. Implementation audit fixes
+
+The audit (`xy2_100_vvc_implementation_audit.md`, rev 0.2) and the user's decisions of 2026-12-09 (Q-31…Q-34) decide
+what changed. Tested state: `evidence/stage5_5/tested_state.txt` (HEAD `43752bdc` + the changes below).
+
+### 5.1 Changes
+
+| File | Change | Finding |
+|------|--------|---------|
+| `src/xy2_bfm_pkg.vhd` | `C_XY2_NO_RECEIVED_WORD` and `to_axis_words` public; `to_string` of received words uses `to_axis_words` | IA-18, IA-02 (D-83) |
+| `src/xy2_bfm_pkg.vhd` | `raw_words` (was `status_words`) also builds the words of a frame with a framing error; `receive_frame` calls `at_frame_start` | IA-01, IA-03 |
+| `src/xy2_bfm_pkg.vhd` | `transmit_frame`: one exit path for a missing SENDCK edge; named association at the `transmit_frame` and `check_hold` calls; `injection_note` for both transmit logs | IA-08, IA-09, IA-10 |
+| `src/xy2_bfm_pkg.vhd` | Comments on the `'last_event` guards; `C_TIMEOUT_MSG` in `xy2_scan_head_transmit_status` (was a second `C_NO_CLOCK_MSG`) | IA-13 |
+| `src/xy2_vvc.vhd` | `command_error`: one validity check (role, status channels, SYNC length, RAW status) before the `case`, evaluated once per command | IA-04, IA-05 |
+| `src/xy2_vvc.vhd` | `route_result`: one result routing; `TO_SB` only for a received frame | IA-07 (D-82) |
+| `src/xy2_vvc.vhd` | `axis_in_use`, `bfm_config`, `receive_bfm_config` replace the inline forms; local copy of `to_axis_words` removed; `C_NOTHING_RECEIVED` from `C_XY2_NO_RECEIVED_WORD` | IA-03, IA-06, IA-02 |
+| `src/xy2_vvc.vhd` | `p_sendck`: `take_clock` checks both the generic and the run-time pair; the comment gives the reason for the first low phase. Alert text now "Invalid SENDCK configuration in GC_XY2_CONFIG/bfm_config: …; using …" | IA-12 |
+| `src/vvc_methods_pkg.vhd` | Local `to_words` removed (uses `to_axis_words`); `max_receptions` comment corrected; long comment line wrapped; receive comment states the `TO_SB` rule | IA-02, IA-13, D-82 |
+| `tb/maintenance_tb/xy2_vvc_tb.vhd` | `scoreboard`: a receive with `TO_SB` that times out leaves the counters unchanged. `status_commands`: receive-status before the stream with `TO_SB` sends nothing. `role_and_argument_errors`: repeat frames keep `GC_NUM_AXES` while `num_axes` is changed between commands | D-82; mutation survivors |
+
+Not changed: IA-11 (F-050), IA-14 (Q-34), IA-17 (Q-32, D-32).
+
+### 5.2 Commands and results
+
+| Check | NVC 1.23.1 | GHDL 6.0.0 | Questa 2025.3 |
+|-------|------------|------------|---------------|
+| Full regression, `python3 ../script/maintenance_script/test.py -s <sim>` from `p2l2_vip_xy2/sim` | PASS 31/31 (`evidence/stage5_5/regression_nvc.log`) | PASS 31/31 (`evidence/stage5_5/regression_ghdl.log`) | NOT RUN |
+| VSG 3.29.0 with `evidence/stage5_4/uvvm_vsg329.yaml`, 7 source and 3 testbench files | 0 violations (`evidence/stage5_5/vsg.log`) | | |
+
+The first regression run was started from `script/maintenance_script`, which left an HDLRegression output folder
+there and broke the first mutation run (F-049); the folder was removed and every run since starts from `sim/`.
+
+### 5.3 Mutation checks
+
+`evidence/stage5_5/mutate.py`, `run_mutations.sh`, one log per mutation, `mutation_summary.txt`. 17 mutations aimed at
+the restructured code, on scratch copies with NVC: **16 detected**.
+
+| Mutation | Detected by |
+|----------|-------------|
+| A timed-out receive is sent to the scoreboard | `scoreboard` |
+| Controller status routed to the scoreboard although no frame was sent | `status_commands` (test added after the first run, where it survived) |
+| Role check missing for controller / scan-head commands | `role_and_argument_errors`, `error_injection`, `insert_gap`, `status_commands` |
+| Status-channel check missing for transmit-status; RAW check missing | `status_disabled`; `status_commands` |
+| Receive keeps `status_enabled`; `axis_in_use` off by one | 3 and 11 test cases |
+| `num_axes` not forced in the BFM configuration | `role_and_argument_errors` (test added after the first run, where it survived) |
+| Invalid clock pair taken; rejected pair not remembered | `sendck_generation` |
+| Framing error returns nothing; frame start without the SYNC-rise condition | 2 and 6 test cases |
+| Missing-edge alert silent; last-bit wait skipped | `transmit_without_clock`; 12 test cases |
+| Received status missing in Transaction Info | `framework_methods` |
+| **Survives:** an invalid stream command does not report "no request" to `p_stream` | Equivalent: whatever follows an invalid command reports in the same time step (the next fetch of a non-stream command, a valid request, or the empty-queue check at the top of the executor loop), so `p_stream` never waits past that time step. The clause stays as the explicit statement of the rule |

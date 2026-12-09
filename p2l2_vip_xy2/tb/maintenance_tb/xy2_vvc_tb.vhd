@@ -563,6 +563,14 @@ begin
       fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "frame with 2 axes");
       check_words(v_result, C_FRAME_A, "the frame was sent and received with 2 axes");
 
+      log(ID_LOG_HDR, "Link A: repeat frames keep GC_NUM_AXES while num_axes is changed between commands", C_SCOPE);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.num_axes := 3;
+      v_idx := num_frames_a + 2;
+      await_frame(num_frames_a, v_idx);
+      check_value(link_a.channel_z, 'Z', MATCH_EXACT, ERROR, "link A: CHANNEL_Z not driven by repeat frames", C_SCOPE);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.num_axes := 2;  -- set back before the next command
+      check_alerts("repeat frames with num_axes changed");
+
       log(ID_LOG_HDR, "insert_delay with a number of cycles uses clock_period and needs it > 0 ns", C_SCOPE);
       -- a period other than the default, so the configured value is the one that counts
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.clock_period := 1 us;
@@ -895,10 +903,12 @@ begin
       log(ID_LOG_HDR, "Link A: receive-status before the stream has started raises TB_ERROR", C_SCOPE);
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "no frames yet");
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "no frames yet", TO_SB);
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       check_alerts("receive-status before the stream has started");
       check_value(num_frames_a, 0, ERROR, "nothing sent", C_SCOPE);
+      check_value(xy2_vvc_sb.get_mismatch_count(C_CONTROLLER_A), 0, ERROR, "nothing sent to the scoreboard", C_SCOPE);
+      check_value(xy2_vvc_sb.get_match_count(C_CONTROLLER_A), 0, ERROR, "nothing sent to the scoreboard", C_SCOPE);
 
       log(ID_LOG_HDR, "Link B, 3 axes: a second transmit-status waits for the frame of the first; timeout and terminate", C_SCOPE);
       -- link B sends no frames yet
@@ -1283,6 +1293,16 @@ begin
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("scoreboard mismatch");
       check_value(xy2_vvc_sb.get_mismatch_count(C_SCAN_HEAD_A), 1, ERROR, "scan head 2: one mismatch", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: a receive with TO_SB that gets no frame leaves the scoreboard unchanged", C_SCOPE);
+      -- the stream keeps repeating the frame the last receive returned, so skip_unchanged_frames skips until the timeout
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.timeout := 3 * C_FRAME_TIME;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "only unchanged frames", TO_SB);
+      increment_expected_alerts_and_stop_limit(ERROR, 1);  -- the timeout, and no scoreboard mismatch
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("receive timeout with TO_SB");
+      check_value(xy2_vvc_sb.get_match_count(C_SCAN_HEAD_A), C_PATH'length, ERROR, "scan head 2: matches unchanged", C_SCOPE);
+      check_value(xy2_vvc_sb.get_mismatch_count(C_SCAN_HEAD_A), 1, ERROR, "scan head 2: mismatches unchanged", C_SCOPE);
 
     --============================================================================================================================
     elsif GC_TESTCASE = "scan_head_checks" then
