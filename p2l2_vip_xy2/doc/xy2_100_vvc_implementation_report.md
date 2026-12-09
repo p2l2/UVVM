@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.12 |
-| State | Stage 5.3 – Increment 6: VVC error injection and gaps implemented; NVC regression PASS (23 test cases), mutations 9 of 9 (one more planned survivor, terminate of a gap, tested in increment 8) |
-| Design | `xy2_100_vvc_design.md` rev 0.24 |
-| Base | `p2l2_vip_xy2` @ `a20c748f` (increments 1–5b committed) |
+| Revision | 0.13 |
+| State | Stage 5.3 – Increment 7: VVC status implemented; NVC regression PASS (27 test cases), mutations 16 of 16 |
+| Design | `xy2_100_vvc_design.md` rev 0.25 |
+| Base | `p2l2_vip_xy2` @ `a0ba8615` (increments 1–6 and the increment 7 source committed; testbench changed since) |
 
 ## 1. Skeleton
 
@@ -120,7 +120,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
 | REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
-| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream); 6 (transmit to `ALL_INSTANCES`; terminate of a gap implemented, tested in increment 8) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
+| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream); 6 (transmit to `ALL_INSTANCES`; terminate of a gap implemented, tested in increment 8); 7 (status commands through the queue and the stream; transmit-status waits for an earlier armed status, with timeout and terminate) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
 | REQ-010 SENDCK from time 0 | increment 5a | yes | `sendck_generation` |
 | REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
@@ -364,3 +364,43 @@ Mutations (`evidence/increment_6/mutate.py`, `run_mutations.sh`, one log each, `
 | Gap ignores `terminate_current_cmd` | survives: terminate is tested in `framework_methods` (increment 8) |
 
 Decisions in this increment: D-72 (insert-gap completes at the falling edge of its last gap bit), D-73 (one `TB_ERROR` for a multicast transmit with error injection), both taken during implementation and approved by the user on 2026-12-09. Findings: F-035 (no broadcast for VVC-specific methods; design wording corrected), F-036 (ambiguous string literal in `check_value`).
+
+### 3.9 Increment 7 – VVC status
+
+**Source:**
+- `xy2_bfm_pkg.vhd`: new public procedure `xy2_scan_head_transmit_status` (D-74): drives a RAW status word per axis in one status frame with the timing of `xy2_scan_head_receive`, without sampling or checking the forward words. Called at the falling edge that samples bit 19, it drives that frame, otherwise the next; a frame with SYNC falling early cuts the status off; `config.timeout` and `terminate_loop` end the wait for a frame; `TB_ERROR`, nothing driven, with status disabled or a word other than `RAW`.
+- `vvc_methods_pkg.vhd`: `xy2_controller_transmit_and_receive_status`, `xy2_controller_receive_status` and `xy2_scan_head_transmit_status` as in the API preview. `transaction_pkg.vhd`: the three operations. `vvc_cmd_pkg.vhd`: the `words` field also carries the status of a transmit-status (comment only, no new field).
+- `xy2_vvc.vhd`, controller role: the status commands go through `p_stream` like a transmit; receive-status sends a repeat slot of the last positions and returns its status, `TB_ERROR` before the stream has started. The acknowledge carries the status, which the executor stores as the command's result. After a status slot, which returns at the next slot boundary, `p_stream` waits within that time step until the executor posts the next request or reports through `stream_no_request` that none follows (D-75), so queued slots stay back to back.
+- `xy2_vvc.vhd`, scan-head role: new process `p_status` (only with `GC_STATUS_ENABLED`): status lines of the axes in use `'0'` from time 0; at every frame start it drives the status armed by a transmit-status, else `bfm_config.default_status`, with `xy2_scan_head_transmit_status`. An invalid default status raises `TB_ERROR` once until it changes, and no status frame is driven meanwhile. Transmit-status arms the next frame; while an earlier armed status has not gone out, it waits for its frame, at most `bfm_config.timeout`, `terminate_current_command` ends the wait (D-76). Receive and expect run with the status disabled in the BFM configuration, because `p_status` drives the status lines. Status commands on the other role, with status disabled, or with a word other than `RAW` raise `TB_ERROR`.
+
+**Testbench:**
+- `xy2_bfm_tb.vhd`, `transmit_status_without_receive`: status read back bit-exact by transmit-and-receive-status; the frame chosen by the time of the call; SYNC 18 cuts the status off before bit 0, SYNC 21 gives the status word followed by two `'0'` bits; timeout alert without frames and `terminate_loop`; `TB_ERROR` with status disabled and for a word other than `RAW`.
+- `xy2_vvc_tb.vhd`, `status_commands`: status lines `'0'` before the first frame; receive-status before the stream has started raises `TB_ERROR`; link B (3 axes): a second transmit-status waits for the frame of the first, with timeout and terminate; link A: the default status in every frame; two transmit-status in consecutive frames, with the status commands and transmits back to back (20 periods between rising SYNC edges), and a scan-head receive during the frame of the second status receiving its slot while the controller reads that status bit-exact (F-041); a delay after a status command holds the positions with repeat slots, without a gap; a changed default status from the next frame on; an invalid default status raises `TB_ERROR` once until it changes; invalid status commands raise `TB_ERROR`.
+- `status_disabled`: link C, controller status commands raise `TB_ERROR` and the scan head leaves the status lines `'Z'`; link A, the passive scan head 3 receives the same slots as scan head 2 and drives nothing.
+- `clock_reconfiguration`: link A reconfigured to 250 ns and 100 ns, transmit-status before the expects (F-039); words and status received, no checker alerts.
+- Waits for a rising SYNC edge are bounded by `C_AWAIT_TIMEOUT` (helper `await_sync_rise`), so a VVC that stops sending frames fails the test instead of hanging while SENDCK keeps simulation time running.
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 27 of 27 (`evidence/increment_7/regression_nvc.log`, tested state `evidence/increment_7/tested_state.txt`, HEAD `a0ba8615` + `tb/maintenance_tb/xy2_vvc_tb.vhd`) |
+
+Mutations (`evidence/increment_7/mutate.py`, `run_mutations.sh`, one log each, `mutation_summary.txt`): 16 of 16 detected, all run on the final testbench.
+
+| Mutation | Detected by |
+|----------|-------------|
+| After a status slot `p_stream` neither waits for the executor nor marks the slot boundary / does not wait for the executor | `status_commands`, `clock_reconfiguration` |
+| Executor does not report an empty queue after a status slot | `status_commands`, `clock_reconfiguration` |
+| Executor does not report a command that `p_stream` does not run | `status_commands` |
+| Status of the slot not returned as the result | `status_commands`, `status_disabled`, `clock_reconfiguration` |
+| Armed status ignored / armed status never marked as taken | `status_commands`, `clock_reconfiguration` |
+| A second transmit-status replaces the first | `status_commands` |
+| Wait for the earlier armed status not ended by terminate | `status_commands` |
+| Invalid default status reported in every frame | `status_commands` |
+| Status lines not `'0'` before the first frame | `status_commands` |
+| Expect drives the status lines as well | `clock_reconfiguration` |
+| Receive drives the status lines as well | `status_commands` |
+| BFM transmit-status: frame-start rule ignored (always the next frame) | `transmit_status_without_receive`, `status_commands`, `status_disabled`, `clock_reconfiguration` |
+| BFM transmit-status: frame not ended when SYNC falls | `transmit_status_without_receive`, `status_commands`, `clock_reconfiguration` |
+| BFM transmit-status: `terminate_loop` ignored | `transmit_status_without_receive` |
+
+Decisions in this increment: D-74 (public BFM procedure `xy2_scan_head_transmit_status`), D-75 (back to back after status slots), D-76 (a transmit-status waits for an earlier armed status), all a change after approval of Phase 2 – VVC features and Phase 3 – VVC architecture, approved by the user on 2026-12-09 (design rev 0.25). Findings: F-037 (private helper not visible to the VVC), F-038 (repeat slot after every status command), F-039 (transmit-status queued behind the expects, testbench), F-040 (unbounded SYNC waits hung a mutation run), F-041 (receive driving the status lines not detected).

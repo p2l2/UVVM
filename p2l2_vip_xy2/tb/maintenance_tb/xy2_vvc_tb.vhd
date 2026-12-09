@@ -251,6 +251,16 @@ architecture func of xy2_vvc_tb is
     end loop;
   end procedure check_sendck;
 
+  -- Waits for the next rising SYNC edge, the start of a frame
+  procedure await_sync_rise(
+    signal   sync : in std_logic;
+    constant msg  : in string
+  ) is
+  begin
+    wait until rising_edge(sync) for C_AWAIT_TIMEOUT;
+    check_value(rising_edge(sync), ERROR, msg & ": SYNC rises", C_SCOPE, ID_NEVER);
+  end procedure await_sync_rise;
+
   -- Type and value per axis, and no parity error
   procedure check_words(
     constant received : in t_xy2_received_axis_words;
@@ -358,7 +368,7 @@ begin
 
       log(ID_LOG_HDR, "A change during a word applies from the next rising edge", C_SCOPE);
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot during which the clock changes");
-      wait until rising_edge(link_a.sync);
+      await_sync_rise(link_a.sync, "link A");
       v_rise := now;
       wait for 100 ns;                  -- within the high phase of the first bit
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.clock_period    := 1 us;
@@ -590,7 +600,7 @@ begin
       shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.gap_severity := ERROR;
 
       log(ID_LOG_HDR, "Link A: queued slots follow back to back; the first waits at most one slot", C_SCOPE);
-      wait until rising_edge(link_a.sync);
+      await_sync_rise(link_a.sync, "link A");
       wait for 7 * C_CLOCK_PERIOD;      -- in the middle of a repeat slot
       v_issue := now;
       v_idx   := num_frames_a;
@@ -881,11 +891,15 @@ begin
       log(ID_LOG_HDR, "Link A: two transmit-status go out in consecutive frames; status commands and transmits stay back to back",
           C_SCOPE);
       -- in the middle of a repeat slot, so the next frame is the first queued slot
-      wait until rising_edge(link_a.sync);
+      await_sync_rise(link_a.sync, "link A");
       wait for 7 * C_CLOCK_PERIOD;
       v_issue := now;
       xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "first status");
       xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_2, "second status");
+      -- starts in the frame of the first status, so it receives the frame that carries the second; the status lines
+      -- are p_status's alone
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "slot with the second status");
+      v_cmd_idx(3) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
       xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot with the first status");
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
       xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "slot with the second status");
@@ -902,6 +916,8 @@ begin
       check_words(v_result, C_STATUS_2, "the second status in the next slot");
       fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(2), v_result, "default status");
       check_words(v_result, C_STATUS_DEFAULT, "the default status again after them");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(3), v_result, "receive during the second status");
+      check_words(v_result, C_PATH(2), "the scan head receives the slot with the second status");
       -- the three status slots and the transmit, then a repeat slot
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
       await_frame(num_frames_a, v_first + 4);
@@ -1052,7 +1068,7 @@ begin
         wait until rising_edge(link_a.sendck);
         wait for 2 * C_SLOT_TIME;
         if rate > 1 then
-          wait until rising_edge(link_a.sync);
+          await_sync_rise(link_a.sync, "link A");
           wait for 7 * v_period;
         end if;
         v_issue := now;
