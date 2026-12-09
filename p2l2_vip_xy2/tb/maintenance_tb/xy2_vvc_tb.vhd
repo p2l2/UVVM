@@ -90,6 +90,16 @@ architecture func of xy2_vvc_tb is
     xy2_axis_words(xy2_position_18("01" & x"0700"), xy2_position_18("11" & x"0800"))
   );
 
+  -- 3 axes: positions only, so the stream starts
+  constant C_PATH_3_AXES : t_words_array(0 to 1) := (
+    xy2_axis_words(xy2_position_16(x"0A00"), xy2_position_16(x"0B00"), xy2_position_18("01" & x"0C00")),
+    xy2_axis_words(xy2_position_18("10" & x"0D00"), xy2_position_16(x"0E00"), xy2_position_16(x"0F00"))
+  );
+
+  -- A 2-axis transmit to ALL_INSTANCES is rejected with TB_ERROR by the scan heads 2, 3, 5 and 7 (other role) and by
+  -- controller B (no word for Z)
+  constant C_ALL_INSTANCES_REJECTIONS : natural := 5;
+
   signal link_a : t_xy2_if := init_xy2_if_signals(VOID);
   signal link_b : t_xy2_if := init_xy2_if_signals(VOID);
   signal link_c : t_xy2_if := init_xy2_if_signals(VOID);
@@ -630,6 +640,173 @@ begin
         check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
                     "frame " & to_string(i - v_first) & " after the last slot repeats it", C_SCOPE);
       end loop;
+    --============================================================================================================================
+    elsif GC_TESTCASE = "error_injection" then
+      log(ID_LOG_HDR, "Start the streams on links A and B", C_SCOPE);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "start of the stream");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_PATH_3_AXES(0), "start of the stream");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
+
+      log(ID_LOG_HDR, "Link A: P inverted on Y; set, transmit and set back injects into exactly that slot", C_SCOPE);
+      -- the expect skips the slot before the injected one; the injected slot matches, with a parity-error alert
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "slot with P inverted on Y", max_receptions => 3);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "repeat slot after it");
+      -- queued behind another slot, so the configuration has been set back long before the command executes
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot before the injected one");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_Y).invert_parity := true;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "P inverted on Y");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      increment_expected_alerts_and_stop_limit(ERROR, 1);   -- parity error on Y only
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      v_idx := num_frames_a - 1;        -- the injected slot
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("P inverted on Y");
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X), frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X),
+                  MATCH_EXACT, ERROR, "X as in the repeat slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y)(C_MAX_RECORDED_BITS - 1 downto 1),
+                  frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y)(C_MAX_RECORDED_BITS - 1 downto 1),
+                  MATCH_EXACT, ERROR, "Y: bits 19..1 as in the repeat slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y)(0) /= frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y)(0),
+                  ERROR, "Y: P inverted, and correct in the repeat slot", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: type bits 010 on X; repeat slots stay correct while the setting is kept", C_SCOPE);
+      -- the injected slot is an undefined type and does not match; the repeat slot after it does
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "repeat slot after the injected one", max_receptions => 3);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).replace_type_bits := true;
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).type_bits         := "010";
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "type bits 010 on X");
+      increment_expected_alerts_and_stop_limit(ERROR, 1);   -- undefined type on X
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      v_idx := num_frames_a - 1;
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("type bits on X");
+      -- three repeat slots with the setting still in the configuration
+      await_frame(num_frames_a, v_idx + 3);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X)(19 downto 17), std_ulogic_vector'("010"), MATCH_EXACT, ERROR,
+                  "X: type bits 010", C_SCOPE);
+      -- 001 replaced by 010 keeps the number of ones, so P is unchanged too
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X)(16 downto 0),
+                  frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X)(16 downto 0),
+                  MATCH_EXACT, ERROR, "X: bits 16..0 as in the repeat slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y), frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y),
+                  MATCH_EXACT, ERROR, "Y as in the repeat slot", C_SCOPE);
+      for i in v_idx + 1 to v_idx + 3 loop
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat slot " & to_string(i - v_idx) &
+                    " back to back", C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, i).bits(AXIS_X)(19 downto 17), std_ulogic_vector'("001"), MATCH_EXACT, ERROR,
+                    "repeat slot " & to_string(i - v_idx) & ": X with the type bits of a 16-bit position", C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_idx + 1).bits, ERROR,
+                    "repeat slot " & to_string(i - v_idx) & " repeats the words", C_SCOPE);
+      end loop;
+
+      log(ID_LOG_HDR, "Link B, 3 axes: SYNC high for 21 bit periods", C_SCOPE);
+      -- the injected slot has a framing error and does not match; the repeat slot after it does
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_PATH_3_AXES(1), "repeat slot after the injected one", max_receptions => 3);
+      shared_xy2_vvc_config(C_CONTROLLER_B).bfm_config.error_injection.sync_high_bit_periods := 21;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_PATH_3_AXES(1), "SYNC high for 21 bit periods");
+      shared_xy2_vvc_config(C_CONTROLLER_B).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      increment_expected_alerts_and_stop_limit(ERROR, 1);   -- framing error
+      await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
+      v_idx := num_frames_b - 1;
+      await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
+      check_alerts("SYNC high for 21 bit periods");
+      check_value(frame(frames_b, num_frames_b, v_idx).sync_high_bits, 21, ERROR, "SYNC high for 21 bit periods", C_SCOPE);
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).sync_high_bits, C_XY2_SYNC_HIGH_BIT_PERIODS, ERROR,
+                  "repeat slot correctly framed", C_SCOPE);
+      -- 22 bits: the word from bit 19 down, then two '0' bits
+      for axis in t_xy2_axis loop
+        check_value(frame(frames_b, num_frames_b, v_idx).bits(axis)(21 downto 2),
+                    frame(frames_b, num_frames_b, v_idx + 1).bits(axis)(19 downto 0),
+                    MATCH_EXACT, ERROR, to_string(axis) & ": the word of the repeat slot", C_SCOPE);
+        check_value(frame(frames_b, num_frames_b, v_idx).bits(axis)(1 downto 0), std_ulogic_vector'("00"), MATCH_EXACT, ERROR,
+                    to_string(axis) & ": '0' after bit 0", C_SCOPE);
+      end loop;
+
+      log(ID_LOG_HDR, "Transmit to ALL_INSTANCES: TB_ERROR when error injection is set; sent without it", C_SCOPE);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).invert_parity := true;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1 + C_ALL_INSTANCES_REJECTIONS);
+      xy2_controller_transmit(XY2_VVCT, ALL_INSTANCES, C_PATH(3), "multicast with error injection set in controller A");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      v_idx := num_frames_a - 1;
+      await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
+      check_alerts("multicast with error injection set");
+      -- sent without the inverted P: the repeat slot after it carries the same bits
+      await_frame(num_frames_a, v_idx + 1);
+      check_value(frame(frames_a, num_frames_a, v_idx).bits = frame(frames_a, num_frames_a, v_idx + 1).bits, ERROR,
+                  "multicast sent without error injection", C_SCOPE);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, C_ALL_INSTANCES_REJECTIONS);
+      xy2_controller_transmit(XY2_VVCT, ALL_INSTANCES, C_PATH(2), "multicast without error injection");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
+      check_alerts("multicast without error injection");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "insert_gap" then
+      log(ID_LOG_HDR, "Link A: transmit, gap of 5 bit periods, transmit", C_SCOPE);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "start of the stream");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot before the gap");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      v_first := num_frames_a - 1;      -- the slot before the gap
+      -- issued at the end of that slot, so the gap starts at the next rising SENDCK edge, after its parity bit
+      xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 5, "five bit periods");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot after the gap");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "slot after the gap");
+      increment_expected_alerts_and_stop_limit(ERROR, 1);   -- the scan head's gap check, on by default
+      wait until rising_edge(link_a.sendck);
+      for i in 1 to 5 loop
+        wait until falling_edge(link_a.sendck);
+        check_value(link_a.sync, '0', ERROR, "gap bit " & to_string(i) & ": SYNC '0'", C_SCOPE);
+        check_value(link_a.channel_x, '0', ERROR, "gap bit " & to_string(i) & ": CHANNEL_X '0'", C_SCOPE);
+        check_value(link_a.channel_y, '0', ERROR, "gap bit " & to_string(i) & ": CHANNEL_Y '0'", C_SCOPE);
+      end loop;
+      wait until falling_edge(link_a.sendck);
+      check_value(link_a.sync, '1', ERROR, "SYNC high in the bit after the gap", C_SCOPE);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("gap alert");
+      check_value(frame(frames_a, num_frames_a, v_first + 1).gap_bits, 5, ERROR, "five gap bits before the next slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first + 1).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
+                  C_SLOT_TIME + 5 * C_CLOCK_PERIOD, ERROR, "the slot after the gap starts at a rising SENDCK edge", C_SCOPE);
+      await_frame(num_frames_a, v_first + 2);
+      check_value(frame(frames_a, num_frames_a, v_first + 2).gap_bits, 0, ERROR, "repeat slot after it back to back", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: a gap with no transmit after it continues with repeat slots; NO_ALERT switches the gap check off",
+          C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := NO_ALERT;
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "slot before the gap", max_receptions => 3);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "repeat slot after the gap");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot before the gap");
+      -- three bit periods
+      xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 3, "gap as the last command");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      v_first := num_frames_a - 1;      -- the slot before the gap
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("no gap alert with NO_ALERT");
+      await_frame(num_frames_a, v_first + 3);
+      check_value(frame(frames_a, num_frames_a, v_first + 1).gap_bits, 3, ERROR, "three gap bits", C_SCOPE);
+      for i in v_first + 1 to v_first + 3 loop
+        check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
+                    "frame " & to_string(i - v_first) & " after the slot repeats it", C_SCOPE);
+      end loop;
+      for i in v_first + 2 to v_first + 3 loop
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "frame " & to_string(i - v_first) &
+                    " after the slot back to back", C_SCOPE);
+      end loop;
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := ERROR;
+
+      log(ID_LOG_HDR, "Insert-gap on a scan head raises TB_ERROR", C_SCOPE);
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      xy2_controller_insert_gap(XY2_VVCT, C_SCAN_HEAD_A, 1, "insert-gap on a scan head");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("insert-gap on a scan head");
+
     --============================================================================================================================
     else
       alert(TB_ERROR, "Unsupported test case: " & GC_TESTCASE, C_SCOPE);

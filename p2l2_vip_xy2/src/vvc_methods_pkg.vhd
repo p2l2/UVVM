@@ -110,10 +110,26 @@ package vvc_methods_pkg is
   -- Transmits one word slot, starting at the next rising SENDCK edge; queued transmits are back to back. A RAW word is
   -- sent as its 20 bits. NO_WORD on an axis within num_axes, or a word on an axis beyond it, raises TB_ERROR.
   -- Completes when the scan head has sampled the last bit.
+  -- bfm_config.error_injection is copied when this procedure is called, unlike the other configuration fields, which
+  -- are read when the command executes: setting it, calling transmit and setting it back injects into exactly this
+  -- slot. Repeat slots never carry injected errors. A transmit to ALL_INSTANCES is sent without error injection and
+  -- raises TB_ERROR if error injection is set in any instance.
   procedure xy2_controller_transmit(
     signal   VVCT                : inout t_vvc_target_record;
     constant vvc_instance_idx    : in    integer;
     constant words               : in    t_xy2_axis_words;
+    constant msg                 : in    string;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  );
+
+  -- Holds SYNC low for num_bit_periods bit periods after the current slot, with SENDCK running and the channels '0'.
+  -- With the parity bit of the slot before, SYNC is low for num_bit_periods + 1 bit periods. Afterwards the next
+  -- transmit follows, or repeat slots if there is none. Completes at the falling SENDCK edge of the last gap bit.
+  procedure xy2_controller_insert_gap(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant num_bit_periods     : in    positive;
     constant msg                 : in    string;
     constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
@@ -188,15 +204,51 @@ package body vvc_methods_pkg is
     constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   ) is
-    constant C_PROC_NAME    : string := "xy2_controller_transmit";
-    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words) & ")";
-    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+    constant C_PROC_NAME       : string := "xy2_controller_transmit";
+    constant C_PROC_CALL       : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(words) & ")";
+    variable v_msg_id_panel    : t_msg_id_panel := shared_msg_id_panel;
+    variable v_error_injection : t_xy2_error_injection := C_XY2_NO_ERROR_INJECTION;
   begin
+    -- The error injection is taken now, so that it applies to this slot even when the configuration is set back before
+    -- the command executes. ALL_INSTANCES has no single configuration to take it from.
+    if vvc_instance_idx = ALL_INSTANCES then
+      for idx in shared_xy2_vvc_config'range loop
+        if shared_xy2_vvc_config(idx).bfm_config.error_injection /= C_XY2_NO_ERROR_INJECTION then
+          alert(TB_ERROR, C_PROC_CALL & "=> error injection is set in instance " & to_string(idx) &
+                ", but a transmit to ALL_INSTANCES is sent without error injection." & add_msg_delimiter(msg), scope);
+          exit;
+        end if;
+      end loop;
+    elsif vvc_instance_idx >= shared_xy2_vvc_config'low and vvc_instance_idx <= shared_xy2_vvc_config'high then
+      v_error_injection := shared_xy2_vvc_config(vvc_instance_idx).bfm_config.error_injection;
+    end if;
     -- Create command by setting common global 'VVCT' signal record and dedicated VVC 'shared_vvc_cmd' record
     -- locking semaphore in set_general_target_and_command_fields to gain exclusive right to VVCT and shared_vvc_cmd
     -- semaphore gets unlocked in await_cmd_from_sequencer of the targeted VVC
     set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_TRANSMIT);
     shared_vvc_cmd.words               := words;
+    shared_vvc_cmd.error_injection     := v_error_injection;
+    shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
+    if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
+      v_msg_id_panel := parent_msg_id_panel;
+    end if;
+    send_command_to_vvc(VVCT, std.env.resolution_limit, scope, v_msg_id_panel);
+  end procedure;
+
+  procedure xy2_controller_insert_gap(
+    signal   VVCT                : inout t_vvc_target_record;
+    constant vvc_instance_idx    : in    integer;
+    constant num_bit_periods     : in    positive;
+    constant msg                 : in    string;
+    constant scope               : in    string         := C_VVC_CMD_SCOPE_DEFAULT;
+    constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
+  ) is
+    constant C_PROC_NAME    : string := "xy2_controller_insert_gap";
+    constant C_PROC_CALL    : string := C_PROC_NAME & "(" & to_string(VVCT, vvc_instance_idx) & ", " & to_string(num_bit_periods) & ")";
+    variable v_msg_id_panel : t_msg_id_panel := shared_msg_id_panel;
+  begin
+    set_general_target_and_command_fields(VVCT, vvc_instance_idx, C_PROC_CALL, msg, QUEUED, CONTROLLER_INSERT_GAP);
+    shared_vvc_cmd.num_bit_periods     := num_bit_periods;
     shared_vvc_cmd.parent_msg_id_panel := parent_msg_id_panel;
     if parent_msg_id_panel /= C_UNUSED_MSG_ID_PANEL then
       v_msg_id_panel := parent_msg_id_panel;

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.11 |
-| State | Stage 5.3 – Increment 5b: VVC continuous stream implemented with the stream process (D-71); NVC regression PASS (21 test cases), mutations 11 of 11 |
-| Design | `xy2_100_vvc_design.md` rev 0.23 |
-| Base | `p2l2_vip_xy2` @ `943ed759` (increments 1–5a committed) |
+| Revision | 0.12 |
+| State | Stage 5.3 – Increment 6: VVC error injection and gaps implemented; NVC regression PASS (23 test cases), mutations 9 of 9 (one more planned survivor, terminate of a gap, tested in increment 8) |
+| Design | `xy2_100_vvc_design.md` rev 0.24 |
+| Base | `p2l2_vip_xy2` @ `a20c748f` (increments 1–5b committed) |
 
 ## 1. Skeleton
 
@@ -120,17 +120,18 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
 | REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
-| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
+| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream); 6 (transmit to `ALL_INSTANCES`; terminate of a gap implemented, tested in increment 8) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
 | REQ-010 SENDCK from time 0 | increment 5a | yes | `sendck_generation` |
 | REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
 | REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued slots) | yes | `back_to_back_transmits`, `continuous_stream` |
-| REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat slots of position words; error injection not repeated: tested with increment 6) | partly | `continuous_stream` |
+| REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat slots of position words); 6 (injected errors never repeated, also while the setting stays in the configuration) | yes | `continuous_stream`, `error_injection` |
 | REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
-| REQ-015 Parity error injection | increment 2 (BFM) | yes | `parity_error_injection` |
-| REQ-016 Type-bit error injection | increment 2 (BFM) | yes | `type_bits_error_injection` |
-| REQ-017 SYNC-length error injection | increment 2 (BFM) | yes | `sync_length_error_injection` |
+| REQ-015 Parity error injection | increment 2 (BFM), 6 (VVC: copied at call time) | yes | `parity_error_injection`, `error_injection` |
+| REQ-016 Type-bit error injection | increment 2 (BFM), 6 (VVC) | yes | `type_bits_error_injection`, `error_injection` |
+| REQ-017 SYNC-length error injection | increment 2 (BFM), 6 (VVC, 3 axes) | yes | `sync_length_error_injection`, `error_injection` |
+| REQ-018 Insert gap | increment 6 | yes | `insert_gap` |
 | REQ-021 Expect | increment 2 | yes | `expect_match_and_mismatch` |
 | REQ-022 Word-error alert | increments 2 and 4 (`'X'`/`'Z'` samples) | yes | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words`, `invalid_line_levels` |
 | REQ-025 Framing alert | increments 2 and 4 (SYNC `'X'`) | yes | `sync_length_error_injection`, `invalid_line_levels` |
@@ -142,7 +143,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 | REQ-024 Clock period check | increment 4 | yes | `clock_period_check` |
 | REQ-026 Setup/hold check | increment 4 | yes | `setup_hold_check` |
 | REQ-027 Clock-stop check | increment 4 | yes | `clock_period_check` |
-| REQ-032 Gap check (BFM) | increment 4 | yes | `gap_check` |
+| REQ-032 Gap check | increment 4 (BFM), 6 (through the VVC, default on, `NO_ALERT`) | yes | `gap_check`, `insert_gap` |
 | REQ-007 Status enable | increment 3 (BFM) | yes | `status_transfer` |
 | REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`) | yes | `status_transfer`, `clock_rates` |
 | REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect; the one-frame status command is VVC, increment 7) | yes | `status_transfer`, `clock_rates` |
@@ -334,3 +335,32 @@ Mutations (scratch copies of the final files, `evidence/increment_5b/mutate.py`,
 | `insert_delay` with a time / with cycles ignored | `continuous_stream` (cycles also `role_and_argument_errors`) |
 
 Decisions in this increment: D-70 (`insert_delay` with cycles uses the configured `clock_period` also on a controller, Q-23 a); D-71 (stream process fed by requests, executor as generated; change after approval of Phase 3 – VVC architecture, approved 2026-12-03). Findings: F-031 (`await_completion` returned before a queued command ran), F-032 (gap alert in the first test run, testbench), F-033 (three mutations survived the first test version), F-034 (stream architecture without a precedent comparison).
+
+### 3.8 Increment 6 – VVC error injection and gaps
+
+**Source:**
+- `vvc_cmd_pkg.vhd`: command fields `error_injection` (transmit, as in the configuration when the method was called) and `num_bit_periods` (insert gap). `transaction_pkg.vhd`: operation `CONTROLLER_INSERT_GAP`.
+- `vvc_methods_pkg.vhd`: `xy2_controller_transmit` copies `bfm_config.error_injection` of the addressed instance into the command; with `ALL_INSTANCES` it sends none and raises one `TB_ERROR`, naming the first instance with error injection set (D-73). New `xy2_controller_insert_gap(num_bit_periods)`; method comments state the copy at call time and when a gap completes.
+- `xy2_vvc.vhd`: the request to `p_stream` (`stream_req`/`stream_ack`, renamed from `slot_req`/`slot_ack`) carries a slot or a gap. The executor builds the request configuration from the VVC configuration with the command's error injection. `p_stream` runs a gap request with `send_gap`: SYNC and the channels `'0'` from the slot boundary, completing at the falling edge of the last gap bit (D-72), at once when `terminate_current_cmd` is active; repeating is logged again after a gap. Repeat slots keep using a copy without error injection. Insert-gap on a scan head raises the other-role `TB_ERROR`.
+
+**Testbench** (`xy2_vvc_tb.vhd`):
+- `error_injection`: link A, P inverted on Y, set before and set back right after the call, queued behind another slot so the configuration has been restored before it executes: one parity alert, the recorder shows only Y bit 0 inverted, the repeat slot after it correct. Type bits `010` on X with the setting kept for three repeat slots: one word-error alert, X bits 19..17 = `010` in the injected slot and `001` in every repeat slot. Link B (3 axes) SYNC high for 21 bit periods: one framing alert, 22 bits per axis (the word, then `00`), the repeat slot back to back and correctly framed. Transmit to `ALL_INSTANCES` with error injection set: one `TB_ERROR` plus the five rejections of the other instances (`C_ALL_INSTANCES_REJECTIONS`), slot sent without the inverted P; without error injection only the rejections.
+- `insert_gap`: transmit, gap of 5, transmit: SYNC and channels `'0'` at the falling edge of each of the 5 gap bits, SYNC high at the next; recorder: 5 gap bits and exactly 25 periods between the rising SYNC edges; one gap alert from scan head 2 with the default configuration. A gap of 3 as the last command: repeat slots of the slot before it, back to back after the gap; no alert with `gap_severity => NO_ALERT`. Insert-gap on a scan head: `TB_ERROR`.
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 23 of 23 (`evidence/increment_6/regression_nvc.log`, tested state `evidence/increment_6/tested_state.txt`, HEAD `a20c748f` + uncommitted files) |
+
+Mutations (`evidence/increment_6/mutate.py`, `run_mutations.sh`, one log each, `mutation_summary.txt`): 9 of 9 detected; one planned survivor.
+
+| Mutation | Detected by |
+|----------|-------------|
+| Error injection read at execution instead of the copy / not copied at all | `error_injection` |
+| Repeat slots use the configured error injection | `error_injection` |
+| No `TB_ERROR` for `ALL_INSTANCES` with error injection set | `error_injection` |
+| Gap length not stored / one bit short / gap completes at the rising edge (one bit long) | `insert_gap` |
+| Channels not driven `'0'` in the gap | `insert_gap` |
+| Gap request sent as a transmit | `insert_gap` |
+| Gap ignores `terminate_current_cmd` | survives: terminate is tested in `framework_methods` (increment 8) |
+
+Decisions in this increment: D-72 (insert-gap completes at the falling edge of its last gap bit), D-73 (one `TB_ERROR` for a multicast transmit with error injection), both taken during implementation and pending review. Findings: F-035 (no broadcast for VVC-specific methods; design wording corrected), F-036 (ambiguous string literal in `check_value`).

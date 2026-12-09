@@ -70,14 +70,14 @@ architecture behave of xy2_vvc is
   signal terminate_current_cmd              : t_flag_record;
   signal entry_num_in_vvc_activity_register : integer;
 
-  -- Controller role: slots the executor hands to p_stream, which sends them at the next slot boundary
-  type t_slot_request is record
+  -- Controller role: slots and gaps the executor hands to p_stream, which starts them at the next slot boundary
+  type t_stream_request is record
     idx    : natural;           -- incremented with every request
-    cmd    : t_vvc_cmd_record;  -- words and message of the slot
-    config : t_xy2_bfm_config;  -- as read when the command executes
-  end record t_slot_request;
-  signal slot_req : t_slot_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT, config => C_XY2_BFM_CONFIG_DEFAULT);
-  signal slot_ack : natural        := 0;  -- idx of the last slot request sent
+    cmd    : t_vvc_cmd_record;  -- operation, words or gap length, and message
+    config : t_xy2_bfm_config;  -- as read when the command executes, with the error injection of the command
+  end record t_stream_request;
+  signal stream_req : t_stream_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT, config => C_XY2_BFM_CONFIG_DEFAULT);
+  signal stream_ack : natural          := 0;  -- idx of the last request completed
 
   -- Instantiation of the element dedicated executor
   shared variable command_queue : work.td_cmd_queue_pkg.t_generic_queue;
@@ -240,6 +240,7 @@ begin
     variable v_result                                 : t_vvc_result;
     variable v_msg_id_panel                           : t_msg_id_panel;
     variable v_request_idx                            : natural;
+    variable v_request_config                         : t_xy2_bfm_config;
 
   begin
 
@@ -290,13 +291,16 @@ begin
         -- VVC dedicated operations
         --===================================
 
-        when CONTROLLER_TRANSMIT =>
+        when CONTROLLER_TRANSMIT | CONTROLLER_INSERT_GAP =>
           if GC_ROLE = CONTROLLER then
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
-            -- p_stream sends the slot at the next slot boundary; a posted slot is always sent
-            v_request_idx := slot_req.idx + 1;
-            slot_req      <= (idx => v_request_idx, cmd => v_cmd, config => vvc_config.bfm_config);
-            wait until slot_ack = v_request_idx;
+            -- p_stream starts the request at the next slot boundary; a posted slot is always sent. The error injection
+            -- was copied into the command when the method was called.
+            v_request_config                 := vvc_config.bfm_config;
+            v_request_config.error_injection := v_cmd.error_injection;
+            v_request_idx                    := stream_req.idx + 1;
+            stream_req                       <= (idx => v_request_idx, cmd => v_cmd, config => v_request_config);
+            wait until stream_ack = v_request_idx;
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, COMPLETED, C_SCOPE);
           else
             alert(TB_ERROR, other_role_msg(v_cmd.proc_call), C_SCOPE);
@@ -430,8 +434,8 @@ begin
 
   --==========================================================================================
   -- Continuous stream (controller role)
-  -- - Drives SYNC and the channels. At every slot boundary (rising SENDCK edge) it sends the slot the executor has
-  --   requested, if any; otherwise one gap bit before every axis in use has sent a position word, and one repeat
+  -- - Drives SYNC and the channels. At every slot boundary (rising SENDCK edge) it starts the slot or gap the executor
+  --   has requested, if any; otherwise one gap bit before every axis in use has sent a position word, and one repeat
   --   slot of the last position words afterwards.
   -- - A request posted in the time step of a rising edge, after the edge, waits for the next boundary.
   --==========================================================================================
@@ -481,6 +485,26 @@ begin
         return true;
       end function stream_has_started;
 
+      -- A requested gap: SYNC and the channels '0' from this slot boundary for the requested number of bit periods.
+      -- Returns at the falling edge of the last gap bit, like a transmit at the falling edge of its last bit, so a slot
+      -- requested then starts at the boundary where the gap ends. A terminated gap returns at once, and ends at the next
+      -- bit boundary.
+      procedure send_gap(
+        constant request : in t_stream_request
+      ) is
+        variable v_bits_left : natural := request.cmd.num_bit_periods;
+      begin
+        log(request.config.id_for_bfm, "SYNC low for " & to_string(request.cmd.num_bit_periods) & " bit periods." &
+            add_msg_delimiter(format_msg(request.cmd)), C_SCOPE, get_msg_id_panel(request.cmd, vvc_config));
+        drive_idle_lines;
+        while v_bits_left > 0 loop
+          wait until falling_edge(xy2_vvc_if.sendck) or terminate_current_cmd.is_active = '1';
+          exit when terminate_current_cmd.is_active = '1';
+          v_bits_left := v_bits_left - 1;
+        end loop;
+        v_repeating := false;
+      end procedure send_gap;
+
       -- One repeat slot of the last position words, without injected errors; logged once, when repeating starts
       procedure send_repeat_slot is
         variable v_config : t_xy2_bfm_config := vvc_config.bfm_config;
@@ -507,15 +531,19 @@ begin
       drive_idle_lines;
       loop
         wait until rising_edge(xy2_vvc_if.sendck);
-        if slot_req.idx /= slot_ack then
-          xy2_controller_transmit(words        => slot_req.cmd.words,
-                                  msg          => format_msg(slot_req.cmd),
-                                  xy2_if       => xy2_vvc_if,
-                                  scope        => C_SCOPE,
-                                  msg_id_panel => get_msg_id_panel(slot_req.cmd, vvc_config),
-                                  config       => slot_req.config);
-          remember_positions(slot_req.cmd.words);
-          slot_ack <= slot_req.idx;
+        if stream_req.idx /= stream_ack then
+          if stream_req.cmd.operation = CONTROLLER_INSERT_GAP then
+            send_gap(stream_req);
+          else
+            xy2_controller_transmit(words        => stream_req.cmd.words,
+                                    msg          => format_msg(stream_req.cmd),
+                                    xy2_if       => xy2_vvc_if,
+                                    scope        => C_SCOPE,
+                                    msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
+                                    config       => stream_req.config);
+            remember_positions(stream_req.cmd.words);
+          end if;
+          stream_ack <= stream_req.idx;
         elsif stream_has_started then
           send_repeat_slot;
         else

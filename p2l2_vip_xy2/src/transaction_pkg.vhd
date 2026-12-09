@@ -42,6 +42,7 @@ package transaction_pkg is
     TERMINATE_CURRENT_COMMAND,
     -- VVC local
     CONTROLLER_TRANSMIT,
+    CONTROLLER_INSERT_GAP,
     SCAN_HEAD_RECEIVE,
     SCAN_HEAD_EXPECT
   );

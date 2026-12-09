@@ -39,7 +39,9 @@ package vvc_cmd_pkg is
   --==========================================================================================
   type t_vvc_cmd_record is record
     -- VVC dedicated fields
-    words                     : t_xy2_axis_words; -- transmit: words to send; expect: expected words
+    words                     : t_xy2_axis_words;      -- transmit: words to send; expect: expected words
+    error_injection           : t_xy2_error_injection; -- transmit: as in the configuration when the method was called
+    num_bit_periods           : natural;               -- insert gap: length in bit periods
     max_receptions            : natural;
     -- Common VVC fields  (Used by td_vvc_framework_common_methods_pkg procedures, and thus mandatory)
     operation                 : t_operation;
@@ -61,6 +63,8 @@ package vvc_cmd_pkg is
   constant C_VVC_CMD_DEFAULT : t_vvc_cmd_record := (
     -- VVC dedicated fields
     words                     => (others => C_XY2_NO_WORD),
+    error_injection           => C_XY2_NO_ERROR_INJECTION,
+    num_bit_periods           => 0,
     max_receptions            => 1,
     -- Common VVC fields
     operation                 => NO_OPERATION,
