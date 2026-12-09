@@ -24,7 +24,7 @@ library bitvis_vip_scoreboard;
 
 use work.xy2_bfm_pkg.all;
 
--- Scoreboard element: the words of one slot; type and value are compared, unused axes are C_XY2_NO_WORD
+-- Scoreboard element: the words of one frame; type and value are compared, unused axes are C_XY2_NO_WORD
 package vvc_sb_pkg is new bitvis_vip_scoreboard.generic_sb_pkg
   generic map (
     t_element         => t_xy2_axis_words,

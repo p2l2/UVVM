@@ -32,7 +32,7 @@ package xy2_bfm_pkg is
   constant C_XY2_WORD_LENGTH           : positive := 20;
   constant C_XY2_SYNC_HIGH_BIT_PERIODS : positive := C_XY2_WORD_LENGTH - 1; -- SYNC is low for the last bit (parity)
   constant C_XY2_CLOCK_PERIOD_DEFAULT  : time     := 500 ns;                 -- 2 MHz
-  constant C_XY2_TIMEOUT_DEFAULT       : time     := 1 ms;                   -- 100 word slots at 2 MHz
+  constant C_XY2_TIMEOUT_DEFAULT       : time     := 1 ms;                   -- 100 frames at 2 MHz
 
   type t_xy2_role is (CONTROLLER, SCAN_HEAD);
   type t_xy2_axis is (AXIS_X, AXIS_Y, AXIS_Z);
@@ -114,8 +114,8 @@ package xy2_bfm_pkg is
     word_error_severity    : t_alert_level;        -- Scan head: severity of a parity error or an undefined word type
     timeout                : time;                 -- Scan head: longest wait of a receive or expect. Controller: longest wait for a rising SENDCK edge. 0 ns = no timeout
     timeout_severity       : t_alert_level;        -- Severity when the timeout expires
-    id_for_bfm             : t_msg_id;             -- Message ID for each transmitted or received word slot
-    id_for_bfm_wait        : t_msg_id;             -- Message ID while waiting for a word slot
+    id_for_bfm             : t_msg_id;             -- Message ID for each transmitted or received frame
+    id_for_bfm_wait        : t_msg_id;             -- Message ID while waiting for a frame
   end record;
 
   constant C_XY2_BFM_CONFIG_DEFAULT : t_xy2_bfm_config := (
@@ -204,13 +204,13 @@ package xy2_bfm_pkg is
   ------------------------------------------
   -- xy2_controller_transmit
   ------------------------------------------
-  -- Sends one word slot: the word of each of the config.num_axes axes, framed by SYNC. SENDCK must be running (the
+  -- Sends one frame: the word of each of the config.num_axes axes, framed by SYNC. SENDCK must be running (the
   -- BFM does not drive it). Starts at the next rising SENDCK edge, or at the current one when called at the time of a
   -- rising edge. Changes SYNC and the channels on each rising edge, bit 19 first, and returns at the falling edge where
   -- the scan head samples the last bit, so two calls without delay are back to back. Afterwards SYNC stays '0' and the
   -- channels keep the parity bit until the next transmit. Each wait for a SENDCK edge lasts at most config.timeout,
   -- then an alert with config.timeout_severity. A RAW word is sent as its 20 bits unchanged. config.error_injection is
-  -- applied to this slot.
+  -- applied to this frame.
   procedure xy2_controller_transmit(
     constant words        : in    t_xy2_axis_words;
     constant msg          : in    string;
@@ -226,7 +226,7 @@ package xy2_bfm_pkg is
   -- As xy2_controller_transmit, and returns the status words the scan head sent in the same frame: RAW words with the
   -- 20 bits of each status line in use, sampled on the rising SENDCK edges (status bit n with the SYNC level of forward
   -- bit n). Returns half a bit period later than xy2_controller_transmit, at the rising edge that samples status bit 0;
-  -- a transmit called right after it starts at that edge, so the slots are back to back. TB_ERROR, and nothing sent,
+  -- a transmit called right after it starts at that edge, so the frames are back to back. TB_ERROR, and nothing sent,
   -- with config.status_enabled = false or with config.error_injection.sync_high_bit_periods other than
   -- C_XY2_SYNC_HIGH_BIT_PERIODS (such a frame has no 20-bit status).
   procedure xy2_controller_transmit_and_receive_status(
@@ -242,16 +242,16 @@ package xy2_bfm_pkg is
   ------------------------------------------
   -- xy2_scan_head_receive
   ------------------------------------------
-  -- Receives one word slot: samples SYNC and the channels on falling SENDCK edges and returns the first slot whose
+  -- Receives one frame: samples SYNC and the channels on falling SENDCK edges and returns the first frame whose
   -- bit 19 is sampled after the call (a word that has already started is skipped). Returns at the falling edge where
   -- the last bit is sampled. Axes beyond config.num_axes are C_XY2_NO_WORD. A word whose type bits and parity match
   -- no type is returned as RAW. A parity error, an undefined type or a bit other than '0'/'1' raises an alert with
   -- config.word_error_severity per axis; SYNC high for other than C_XY2_SYNC_HIGH_BIT_PERIODS bit periods raises an
   -- alert with config.framing_error_severity, and every axis is then RAW with the bits as sampled ('U' if not
-  -- sampled). Waits at most config.timeout (0 ns: no timeout) for the slot, then an alert with
+  -- sampled). Waits at most config.timeout (0 ns: no timeout) for the frame, then an alert with
   -- config.timeout_severity; terminate_loop = '1' ends the wait.
   -- With config.status_enabled, drives config.default_status (RAW words, otherwise TB_ERROR) on the status lines of the
-  -- axes in use, in the frame of the received slot: status bit n on the falling edge where forward bit n is sampled.
+  -- axes in use, in the frame of the received frame: status bit n on the falling edge where forward bit n is sampled.
   -- When SYNC falls early the rest of the status word is cut off; in a too long frame the lines are '0' after bit 0.
   -- The lines keep the last driven bit until the next status frame.
   -- While it runs, it also checks the lines, each with its own severity in config (NO_ALERT switches a check off):
@@ -277,11 +277,11 @@ package xy2_bfm_pkg is
   ------------------------------------------
   -- xy2_scan_head_expect
   ------------------------------------------
-  -- Receives word slots as xy2_scan_head_receive until one matches words_exp (type and value on the config.num_axes
-  -- axes) or max_receptions slots have been received (0 = any number until the timeout); then an alert with
+  -- Receives frames as xy2_scan_head_receive until one matches words_exp (type and value on the config.num_axes
+  -- axes) or max_receptions frames have been received (0 = any number until the timeout); then an alert with
   -- alert_level naming each differing axis. timeout: C_UNDEFINED_TIME = config.timeout, 0 ns = no timeout; at the
   -- timeout an alert with config.timeout_severity. A parity error is reported by its own alert, not as a mismatch.
-  -- Drives the status of every received slot as xy2_scan_head_receive.
+  -- Drives the status of every received frame as xy2_scan_head_receive.
   procedure xy2_scan_head_expect(
     constant words_exp      : in    t_xy2_axis_words;
     constant msg            : in    string;
@@ -892,12 +892,12 @@ package body xy2_bfm_pkg is
     end if;
   end procedure check_gap;
 
-  -- One word slot from the first bit 19 sampled after the call, until the deadline. A rising SYNC since the previous
+  -- One frame from the first bit 19 sampled after the call, until the deadline. A rising SYNC since the previous
   -- sample marks bit 19: SYNC changes on the rising edge, so at the sampling edge it has been high for less than a
   -- bit period. The frame ends at the first sample with SYNC low. Raises the word-error and framing alerts, and while
   -- it runs the clock period, clock-stop, setup/hold and gap alerts. With config.status_enabled, drives
   -- config.default_status on the status lines of the axes in use, one bit per sample.
-  procedure receive_slot(
+  procedure receive_frame(
     variable words          : out   t_xy2_received_axis_words;
     variable outcome        : out   t_receive_outcome;
     signal   xy2_if         : inout t_xy2_if;
@@ -998,13 +998,13 @@ package body xy2_bfm_pkg is
         end if;
       end if;
     end loop;
-  end procedure receive_slot;
+  end procedure receive_frame;
 
-  -- One word slot, from the rising SENDCK edge at the current time if there is one, else from the next one. With
+  -- One frame, from the rising SENDCK edge at the current time if there is one, else from the next one. With
   -- receive_status, also samples the status lines of the axes in use on the rising edges (status bit n with the SYNC
-  -- level of forward bit n) and returns at the rising edge after the slot, where status bit 0 is sampled.
+  -- level of forward bit n) and returns at the rising edge after the frame, where status bit 0 is sampled.
   -- completed = false if the words are invalid or a SENDCK edge did not come.
-  procedure transmit_slot(
+  procedure transmit_frame(
     constant words          : in    t_xy2_axis_words;
     constant receive_status : in    boolean;
     variable status         : out   t_xy2_received_axis_words;
@@ -1083,7 +1083,7 @@ package body xy2_bfm_pkg is
       return;
     end if;
     completed := true;
-  end procedure transmit_slot;
+  end procedure transmit_frame;
 
   --==========================================================================================
   -- Word constructors
@@ -1212,7 +1212,7 @@ package body xy2_bfm_pkg is
     variable v_completed : boolean;
   begin
     log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for the next rising SENDCK edge." & add_msg_delimiter(msg), scope, msg_id_panel);
-    transmit_slot(words, false, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
+    transmit_frame(words, false, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
     if not v_completed then
       return;
     elsif config.error_injection = C_XY2_NO_ERROR_INJECTION then
@@ -1247,7 +1247,7 @@ package body xy2_bfm_pkg is
       return;
     end if;
     log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for the next rising SENDCK edge." & add_msg_delimiter(msg), scope, msg_id_panel);
-    transmit_slot(words, true, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
+    transmit_frame(words, true, v_status, v_completed, xy2_if, C_PROC_CALL, msg, scope, config);
     status := v_status;
     if not v_completed then
       return;
@@ -1276,8 +1276,8 @@ package body xy2_bfm_pkg is
     if not default_status_is_valid(config, C_PROC_CALL, msg, scope) then
       return;
     end if;
-    log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a word slot." & add_msg_delimiter(msg), scope, msg_id_panel);
-    receive_slot(v_words, v_outcome, xy2_if, terminate_loop, deadline_after(config.timeout), C_PROC_CALL, msg, scope, config);
+    log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a frame." & add_msg_delimiter(msg), scope, msg_id_panel);
+    receive_frame(v_words, v_outcome, xy2_if, terminate_loop, deadline_after(config.timeout), C_PROC_CALL, msg, scope, config);
     words := v_words;
     case v_outcome is
       when RECEIVED =>
@@ -1286,7 +1286,7 @@ package body xy2_bfm_pkg is
         log(ID_TERMINATE_CMD, C_PROC_CALL & "=> terminated." & add_msg_delimiter(msg), scope, msg_id_panel);
       when TIMED_OUT =>
         alert(config.timeout_severity, C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) &
-              ", no word slot received." & add_msg_delimiter(msg), scope);
+              ", no frame received." & add_msg_delimiter(msg), scope);
     end case;
   end procedure xy2_scan_head_receive;
 
@@ -1307,7 +1307,7 @@ package body xy2_bfm_pkg is
     variable v_deadline   : time;
     variable v_received   : t_xy2_received_axis_words;
     variable v_outcome    : t_receive_outcome;
-    variable v_num_slots  : natural := 0;
+    variable v_num_frames  : natural := 0;
   begin
     if v_timeout = C_UNDEFINED_TIME then
       v_timeout := config.timeout;
@@ -1321,26 +1321,26 @@ package body xy2_bfm_pkg is
       return;
     end if;
     v_deadline := deadline_after(v_timeout);
-    log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a matching word slot." & add_msg_delimiter(msg), scope, msg_id_panel);
+    log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a matching frame." & add_msg_delimiter(msg), scope, msg_id_panel);
     loop
-      receive_slot(v_received, v_outcome, xy2_if, terminate_loop, v_deadline, C_PROC_CALL, msg, scope, config);
+      receive_frame(v_received, v_outcome, xy2_if, terminate_loop, v_deadline, C_PROC_CALL, msg, scope, config);
       case v_outcome is
         when TERMINATED =>
           log(ID_TERMINATE_CMD, C_PROC_CALL & "=> terminated." & add_msg_delimiter(msg), scope, msg_id_panel);
           return;
         when TIMED_OUT =>
           alert(config.timeout_severity, C_PROC_CALL & "=> Failed. Timeout after " & to_string(v_timeout, ns) & ", " &
-                to_string(v_num_slots) & " word slots received, none matching." & add_msg_delimiter(msg), scope);
+                to_string(v_num_frames) & " frames received, none matching." & add_msg_delimiter(msg), scope);
           return;
         when RECEIVED =>
-          v_num_slots := v_num_slots + 1;
+          v_num_frames := v_num_frames + 1;
       end case;
       if mismatch_text(v_received, words_exp) = "" then
-        log(config.id_for_bfm, C_PROC_CALL & "=> OK, received in word slot " & to_string(v_num_slots) & "." &
+        log(config.id_for_bfm, C_PROC_CALL & "=> OK, received in frame " & to_string(v_num_frames) & "." &
             add_msg_delimiter(msg), scope, msg_id_panel);
         return;
-      elsif max_receptions > 0 and v_num_slots >= max_receptions then
-        alert(alert_level, C_PROC_CALL & "=> Failed after " & to_string(v_num_slots) & " word slots. Last slot: " &
+      elsif max_receptions > 0 and v_num_frames >= max_receptions then
+        alert(alert_level, C_PROC_CALL & "=> Failed after " & to_string(v_num_frames) & " frames. Last frame: " &
               mismatch_text(v_received, words_exp) & "." & add_msg_delimiter(msg), scope);
         return;
       end if;

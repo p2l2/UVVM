@@ -60,6 +60,7 @@ package vvc_methods_pkg is
     result_queue_count_threshold_severity : t_alert_level;     -- DEPRECATED: will be removed in v3. Use entity generic constants instead.
     bfm_config                            : t_bfm_config;      -- Configuration for the BFM. See BFM quick reference.
     msg_id_panel                          : t_msg_id_panel;    -- VVC dedicated message ID panel.
+    skip_unchanged_frames                 : boolean;           -- Scan head: see xy2_scan_head_receive.
   end record t_vvc_config;
 
   type t_vvc_config_array is array (natural range <>) of t_vvc_config;
@@ -73,7 +74,8 @@ package vvc_methods_pkg is
     result_queue_count_threshold          => C_RESULT_QUEUE_COUNT_THRESHOLD,
     result_queue_count_threshold_severity => C_RESULT_QUEUE_COUNT_THRESHOLD_SEVERITY,
     bfm_config                            => C_XY2_BFM_CONFIG_DEFAULT,
-    msg_id_panel                          => C_VVC_MSG_ID_PANEL_DEFAULT
+    msg_id_panel                          => C_VVC_MSG_ID_PANEL_DEFAULT,
+    skip_unchanged_frames                 => false
   );
 
   type t_vvc_status is record
@@ -107,12 +109,12 @@ package vvc_methods_pkg is
   -- scan-head instance, or the reverse, raises TB_ERROR. num_axes and status_enabled come from the generics
   -- GC_NUM_AXES and GC_STATUS_ENABLED; changing them in shared_xy2_vvc_config raises TB_ERROR.
 
-  -- Transmits one word slot, starting at the next rising SENDCK edge; queued transmits are back to back. A RAW word is
+  -- Transmits one frame, starting at the next rising SENDCK edge; queued transmits are back to back. A RAW word is
   -- sent as its 20 bits. NO_WORD on an axis within num_axes, or a word on an axis beyond it, raises TB_ERROR.
   -- Completes when the scan head has sampled the last bit.
   -- bfm_config.error_injection is copied when this procedure is called, unlike the other configuration fields, which
   -- are read when the command executes: setting it, calling transmit and setting it back injects into exactly this
-  -- slot. Repeat slots never carry injected errors. A transmit to ALL_INSTANCES is sent without error injection and
+  -- frame. Repeat frames never carry injected errors. A transmit to ALL_INSTANCES is sent without error injection and
   -- raises TB_ERROR if error injection is set in any instance.
   procedure xy2_controller_transmit(
     signal   VVCT                : inout t_vvc_target_record;
@@ -124,7 +126,7 @@ package vvc_methods_pkg is
   );
 
   -- As xy2_controller_transmit, and receives the status the scan head sends in the same frame: RAW words with the 20
-  -- bits of each status line in use. Completes at the rising SENDCK edge that samples status bit 0; queued slots stay
+  -- bits of each status line in use. Completes at the rising SENDCK edge that samples status bit 0; queued frames stay
   -- back to back. data_routing: NA stores the status in the result queue (fetch_result), TO_SB sends it to xy2_vvc_sb.
   -- TB_ERROR, and nothing sent, with GC_STATUS_ENABLED = false or with an injected SYNC length (such a frame has no
   -- 20-bit status).
@@ -138,7 +140,7 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
-  -- Receives the status of the next frame without new words: sends one repeat slot of the last position words and
+  -- Receives the status of the next frame without new words: sends one repeat frame of the last position words and
   -- returns its status as xy2_controller_transmit_and_receive_status. TB_ERROR before every axis in use has sent a
   -- position word (there are no frames yet) and with GC_STATUS_ENABLED = false.
   procedure xy2_controller_receive_status(
@@ -150,9 +152,9 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
-  -- Holds SYNC low for num_bit_periods bit periods after the current slot, with SENDCK running and the channels '0'.
-  -- With the parity bit of the slot before, SYNC is low for num_bit_periods + 1 bit periods. Afterwards the next
-  -- transmit follows, or repeat slots if there is none. Completes at the falling SENDCK edge of the last gap bit.
+  -- Holds SYNC low for num_bit_periods bit periods after the current frame, with SENDCK running and the channels '0'.
+  -- With the parity bit of the frame before, SYNC is low for num_bit_periods + 1 bit periods. Afterwards the next
+  -- transmit follows, or repeat frames if there is none. Completes at the falling SENDCK edge of the last gap bit.
   procedure xy2_controller_insert_gap(
     signal   VVCT                : inout t_vvc_target_record;
     constant vvc_instance_idx    : in    integer;
@@ -165,9 +167,15 @@ package vvc_methods_pkg is
   -- Scan-head role. With GC_STATUS_ENABLED, every frame carries bfm_config.default_status (RAW words; otherwise
   -- TB_ERROR, once until it changes) unless a status is armed by xy2_scan_head_transmit_status.
 
-  -- Receives the first word slot whose bit 19 is sampled after the command starts. The protocol
+  -- Receives the first frame whose bit 19 is sampled after the command starts. The protocol
   -- checks of the BFM run while the command executes. data_routing: NA stores the received words in the result queue
   -- (fetch_result), TO_SB sends them (type and value) to xy2_vvc_sb.
+  -- With shared_xy2_vvc_config(idx).skip_unchanged_frames, frames equal (line bits on every axis) to the frame the
+  -- previous receive returned are skipped (an expect does not change that reference), so a position held by repeat
+  -- frames is returned once. The comparison is by content: a frame the controller sends again with the same words is
+  -- skipped as well, since on the lines it cannot be told from a repeat frame. The first receive after the start, or after the option was off for a command, has no
+  -- reference and returns the next frame. The skipped frames count against bfm_config.timeout: set it above the longest
+  -- time the controller holds one position.
   procedure xy2_scan_head_receive(
     signal   VVCT                : inout t_vvc_target_record;
     constant vvc_instance_idx    : in    integer;
@@ -177,8 +185,8 @@ package vvc_methods_pkg is
     constant parent_msg_id_panel : in    t_msg_id_panel := C_UNUSED_MSG_ID_PANEL -- Only intended for usage by parent HVVCs
   );
 
-  -- Scan-head role. Receives word slots until one matches words_exp (type and value on the num_axes axes), skipping
-  -- up to max_receptions slots (0 = any number until the timeout); then an alert with alert_level. timeout:
+  -- Scan-head role. Receives frames until one matches words_exp (type and value on the num_axes axes), skipping
+  -- up to max_receptions frames (0 = any number until the timeout); then an alert with alert_level. timeout:
   -- C_UNDEFINED_TIME = bfm_config.timeout, 0 ns = no timeout.
   procedure xy2_scan_head_expect(
     signal   VVCT                : inout t_vvc_target_record;
@@ -241,7 +249,7 @@ package body vvc_methods_pkg is
   -- Methods dedicated to this VVC
   --==========================================================================================
 
-  -- The error injection of the instance at the time of the call, so that it applies to this slot even when the
+  -- The error injection of the instance at the time of the call, so that it applies to this frame even when the
   -- configuration is set back before the command executes. ALL_INSTANCES has no single configuration to take it from:
   -- none, and TB_ERROR if any instance has error injection set.
   impure function error_injection_at_call(
@@ -442,20 +450,31 @@ package body vvc_methods_pkg is
     constant scope                        : in string := C_VVC_CMD_SCOPE_DEFAULT
   ) is
   begin
-  -- <USER_INPUT> Please insert the VVC operations here with the appropriate fields.
-  --  case vvc_cmd.operation is
-  --    when WRITE | READ =>
-  --      vvc_transaction_info_group.bt.operation          := vvc_cmd.operation;
-  --      vvc_transaction_info_group.bt.address            := vvc_cmd.addr;
-  --      vvc_transaction_info_group.bt.data               := vvc_cmd.data;
-  --      vvc_transaction_info_group.bt.vvc_meta.msg       := vvc_cmd.msg;
-  --      vvc_transaction_info_group.bt.vvc_meta.cmd_idx   := vvc_cmd.cmd_idx;
-  --      vvc_transaction_info_group.bt.transaction_status := transaction_status;
-  --      gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
+    case vvc_cmd.operation is
+      when CONTROLLER_TRANSMIT | CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS | CONTROLLER_RECEIVE_STATUS | CONTROLLER_INSERT_GAP |
+           SCAN_HEAD_RECEIVE | SCAN_HEAD_EXPECT | SCAN_HEAD_TRANSMIT_STATUS =>
+        vvc_transaction_info_group.bt.operation          := vvc_cmd.operation;
+        vvc_transaction_info_group.bt.vvc_meta.msg       := vvc_cmd.msg;
+        vvc_transaction_info_group.bt.vvc_meta.cmd_idx   := vvc_cmd.cmd_idx;
+        vvc_transaction_info_group.bt.transaction_status := transaction_status;
+        case vvc_cmd.operation is
+          when CONTROLLER_TRANSMIT | CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS =>
+            vvc_transaction_info_group.bt.words           := vvc_cmd.words;
+            vvc_transaction_info_group.bt.error_injection := vvc_cmd.error_injection;
+          when CONTROLLER_INSERT_GAP =>
+            vvc_transaction_info_group.bt.num_bit_periods := vvc_cmd.num_bit_periods;
+          when SCAN_HEAD_EXPECT =>
+            vvc_transaction_info_group.bt.words_exp := vvc_cmd.words;
+          when SCAN_HEAD_TRANSMIT_STATUS =>
+            vvc_transaction_info_group.bt.status := vvc_cmd.words;
+          when others =>
+            null;
+        end case;
+        gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
 
-  --    when others =>
-  --      alert(TB_ERROR, "VVC operation not recognized", scope);
-  --  end case;
+      when others =>
+        alert(TB_ERROR, "VVC operation not recognized", scope);
+    end case;
 
     wait for 0 ns;
   end procedure set_global_vvc_transaction_info;
@@ -468,17 +487,34 @@ package body vvc_methods_pkg is
     constant transaction_status           : in t_transaction_status;
     constant scope                        : in string := C_VVC_CMD_SCOPE_DEFAULT
   ) is
+    -- The decoded words of each axis
+    function to_words(
+      constant received : t_vvc_result
+    ) return t_xy2_axis_words is
+      variable v_words : t_xy2_axis_words;
+    begin
+      for axis in received'range loop
+        v_words(axis) := received(axis).word;
+      end loop;
+      return v_words;
+    end function to_words;
   begin
-  -- <USER_INPUT> Please insert the VVC operations here with the appropriate fields.
-  --  case vvc_cmd.operation is
-  --    when READ =>
-  --      vvc_transaction_info_group.bt.data               := vvc_result;
-  --      vvc_transaction_info_group.bt.transaction_status := transaction_status;
-  --      gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
+    case vvc_cmd.operation is
+      -- vvc_result is the status; for receive-status vvc_cmd.words holds the words of the repeat frame
+      when CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS | CONTROLLER_RECEIVE_STATUS =>
+        vvc_transaction_info_group.bt.words              := vvc_cmd.words;
+        vvc_transaction_info_group.bt.status             := to_words(vvc_result);
+        vvc_transaction_info_group.bt.transaction_status := transaction_status;
+        gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
 
-  --    when others =>
-  --      alert(TB_ERROR, "VVC operation does not update vvc_result ", scope);
-  --  end case;
+      when SCAN_HEAD_RECEIVE =>
+        vvc_transaction_info_group.bt.words              := to_words(vvc_result);
+        vvc_transaction_info_group.bt.transaction_status := transaction_status;
+        gen_pulse(vvc_transaction_info_trigger, 0 ns, "pulsing global vvc transaction info trigger", scope, ID_NEVER);
+
+      when others =>
+        alert(TB_ERROR, "VVC operation does not update vvc_result", scope);
+    end case;
 
     wait for 0 ns;
   end procedure set_global_vvc_transaction_info;
@@ -488,14 +524,14 @@ package body vvc_methods_pkg is
     constant vvc_cmd                    : in t_vvc_cmd_record
   ) is
   begin
-  -- <USER_INPUT> Please insert the VVC operations here.
-  --  case vvc_cmd.operation is
-  --    when WRITE | READ =>
-  --      vvc_transaction_info_group.bt := C_BASE_TRANSACTION_SET_DEFAULT;
+    case vvc_cmd.operation is
+      when CONTROLLER_TRANSMIT | CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS | CONTROLLER_RECEIVE_STATUS | CONTROLLER_INSERT_GAP |
+           SCAN_HEAD_RECEIVE | SCAN_HEAD_EXPECT | SCAN_HEAD_TRANSMIT_STATUS =>
+        vvc_transaction_info_group.bt := C_BASE_TRANSACTION_SET_DEFAULT;
 
-  --    when others =>
-  --      null;
-  --  end case;
+      when others =>
+        null;
+    end case;
 
     wait for 0 ns;
   end procedure reset_vvc_transaction_info;

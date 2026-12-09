@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.13 |
-| State | Stage 5.3 – Increment 7: VVC status implemented; NVC regression PASS (27 test cases), mutations 16 of 16 |
-| Design | `xy2_100_vvc_design.md` rev 0.25 |
-| Base | `p2l2_vip_xy2` @ `a0ba8615` (increments 1–6 and the increment 7 source committed; testbench changed since) |
+| Revision | 0.14 |
+| State | Stage 5.3 – Increment 8: VVC reception, scoreboard and Transaction Info implemented; NVC regression PASS (31 test cases), mutations 18 of 18 |
+| Design | `xy2_100_vvc_design.md` rev 0.28 |
+| Base | `p2l2_vip_xy2` @ `d3088435` (increments 1–7 committed) |
 
 ## 1. Skeleton
 
@@ -120,48 +120,49 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
 | REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
-| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`; `TO_SB` routing implemented; Transaction Info calls placed, content and publishing in increment 8, with the multicast/broadcast and terminate tests); 5b (`await_completion` and `insert_delay` with a running stream); 6 (transmit to `ALL_INSTANCES`; terminate of a gap implemented, tested in increment 8); 7 (status commands through the queue and the stream; transmit-status waits for an earlier armed status, with timeout and terminate) | partly | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
+| REQ-006 VVC basics | increment 5a (queue, transmit/receive/expect commands, `fetch_result`); 5b (`await_completion` and `insert_delay` with a running stream); 6 (transmit to `ALL_INSTANCES`); 7 (status commands through the queue and the stream); 8 (Transaction Info per command, `TO_SB`, terminate of `insert_delay`, insert-gap, a waiting receive and a started frame, `flush_command_queue`, multicast and broadcast framework methods) | yes | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream`, `framework_methods`, `scoreboard` |
 | REQ-010 SENDCK from time 0 | increment 5a | yes | `sendck_generation` |
 | REQ-011 Clock configuration | increment 5a | yes | `sendck_generation` |
 | REQ-003 Word types and constructors | increment 1 | yes | `transmit_and_receive_word_types`, `invalid_word_arguments` |
 | REQ-012 Controller transmit | increment 1 | yes | `transmit_and_receive_word_types`, `back_to_back_transmits`, `transmit_without_clock` |
-| REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued slots), 7 (VVC: also after status commands) | yes | `back_to_back_transmits`, `continuous_stream`, `status_commands` |
-| REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat slots of position words); 6 (injected errors never repeated, also while the setting stays in the configuration) | yes | `continuous_stream`, `error_injection` |
+| REQ-013 Back to back | increment 1 (BFM), 5b (VVC: queued frames), 7 (VVC: also after status commands) | yes | `back_to_back_transmits`, `continuous_stream`, `status_commands` |
+| REQ-014 Continuous stream | increment 5b (gaps before the stream, repeat frames of position words); 6 (injected errors never repeated, also while the setting stays in the configuration) | yes | `continuous_stream`, `error_injection` |
 | REQ-020 Scan-head receive | increment 1 | yes | all BFM test cases |
 | REQ-015 Parity error injection | increment 2 (BFM), 6 (VVC: copied at call time) | yes | `parity_error_injection`, `error_injection` |
 | REQ-016 Type-bit error injection | increment 2 (BFM), 6 (VVC) | yes | `type_bits_error_injection`, `error_injection` |
 | REQ-017 SYNC-length error injection | increment 2 (BFM), 6 (VVC, 3 axes) | yes | `sync_length_error_injection`, `error_injection` |
 | REQ-018 Insert gap | increment 6 | yes | `insert_gap` |
 | REQ-021 Expect | increment 2 | yes | `expect_match_and_mismatch` |
-| REQ-022 Word-error alert | increments 2 and 4 (`'X'`/`'Z'` samples) | yes | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words`, `invalid_line_levels` |
-| REQ-025 Framing alert | increments 2 and 4 (SYNC `'X'`) | yes | `sync_length_error_injection`, `invalid_line_levels` |
-| REQ-028 Receive timeout | increment 2 | yes | `receive_timeout`, `expect_match_and_mismatch` |
-| REQ-031 (a) Skip in expect (`max_receptions`) | increment 2 | yes | `expect_match_and_mismatch` |
-| REQ-029 Synchronization to the next word | increment 1 | yes | `receive_started_mid_word` |
+| REQ-022 Word-error alert | increments 2 and 4 (`'X'`/`'Z'` samples); 8 (severity from `shared_xy2_vvc_config` through the VVC) | yes | `parity_error_injection`, `type_bits_error_injection`, `transmit_raw_words`, `invalid_line_levels`, `scan_head_checks` |
+| REQ-023 Scoreboard (`TO_SB`) | increment 8 (scan-head receive, also from a passive scan head; controller status) | yes | `scoreboard` |
+| REQ-025 Framing alert | increments 2 and 4 (SYNC `'X'`); 8 (severity through the VVC) | yes | `sync_length_error_injection`, `invalid_line_levels`, `scan_head_checks` |
+| REQ-028 Receive timeout | increment 2; 8 (VVC receive without frames, and with `skip_unchanged_frames` counting the skipped frames) | yes | `receive_timeout`, `expect_match_and_mismatch`, `stream_reception` |
+| REQ-031 Receiving from a stream: (a) skip in expect (`max_receptions`), (b) `skip_unchanged_frames` | (a) increment 2, 8 (through the VVC over a repeating stream); (b) increment 8 | yes | `expect_match_and_mismatch`, `stream_reception`, `scoreboard` |
+| REQ-029 Synchronization to the next word | increment 1; 8 (VVC receive started inside a frame) | yes | `receive_started_mid_word`, `stream_reception` |
 | REQ-033 Raw words | increment 1; 5b (not repeated, does not start the stream) | yes | `transmit_raw_words`, `continuous_stream` |
 | REQ-004 Clock rates | increment 3 (BFM), 7 (VVC: 250 ns and 100 ns on link A, with status) | yes | `clock_rates`, `clock_reconfiguration` |
-| REQ-024 Clock period check | increment 4 | yes | `clock_period_check` |
+| REQ-024 Clock period check | increment 4; 8 (through the VVC, `NO_ALERT` and `WARNING`) | yes | `clock_period_check`, `scan_head_checks` |
 | REQ-026 Setup/hold check | increment 4 | yes | `setup_hold_check` |
 | REQ-027 Clock-stop check | increment 4 | yes | `clock_period_check` |
 | REQ-032 Gap check | increment 4 (BFM), 6 (through the VVC, default on, `NO_ALERT`) | yes | `gap_check`, `insert_gap` |
 | REQ-007 Status enable | increment 3 (BFM), 7 (VVC: status commands raise `TB_ERROR` with status disabled, status lines undriven, passive scan head) | yes | `status_transfer`, `transmit_status_without_receive`, `status_disabled` |
-| REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`), 7 (VVC: transmit-and-receive-status and receive-status, back to back; `TO_SB` routing implemented, tested with the scoreboard in increment 8) | yes | `status_transfer`, `clock_rates`, `status_commands`, `clock_reconfiguration` |
+| REQ-019 Receive status | increment 3 (BFM: `xy2_controller_transmit_and_receive_status`), 7 (VVC: transmit-and-receive-status and receive-status, back to back), 8 (`TO_SB`) | yes | `status_transfer`, `clock_rates`, `status_commands`, `clock_reconfiguration`, `scoreboard` |
 | REQ-030 Drive status | increment 3 (BFM: `default_status` in receive and expect), 7 (BFM `xy2_scan_head_transmit_status`; VVC status process with the default status in every frame, transmit-status for one frame, consecutive ones in consecutive frames) | yes | `status_transfer`, `clock_rates`, `transmit_status_without_receive`, `status_commands`, `clock_reconfiguration` |
 
 ### 3.2 Increment 1 – BFM transfer
 
-**Source** (`src/xy2_bfm_pkg.vhd`): word constructors `xy2_position_16`, `xy2_position_18`, `xy2_command`, `xy2_raw`, `xy2_axis_words`; three `to_string`; `xy2_controller_transmit`; `xy2_scan_head_receive`. Private helpers in the body: `encode` (parity computed once), `decode`, `make_word`, `words_are_valid`, `drive_channel`/`channel_value` (record fields by axis), `deadline_after` and one `wait_for_sendck_edge` (rising or falling edge until a deadline), `receive_slot` (shared later with expect; only its search for bit 19 reacts to `terminate_loop`).
+**Source** (`src/xy2_bfm_pkg.vhd`): word constructors `xy2_position_16`, `xy2_position_18`, `xy2_command`, `xy2_raw`, `xy2_axis_words`; three `to_string`; `xy2_controller_transmit`; `xy2_scan_head_receive`. Private helpers in the body: `encode` (parity computed once), `decode`, `make_word`, `words_are_valid`, `drive_channel`/`channel_value` (record fields by axis), `deadline_after` and one `wait_for_sendck_edge` (rising or falling edge until a deadline), `receive_frame` (shared later with expect; only its search for bit 19 reacts to `terminate_loop`).
 
 UVVM utilities considered and not used: `normalize_and_check` (a too long value would raise up to two TB_ERRORs with generic names instead of one naming the constructor); the `wait_num_rising_edge` family (no timeout, no terminate); `is_x` (does not flag `'H'`/`'L'`, which design 4.6 treats as not `'0'`/`'1'`). `check_clock_period_margin` is planned for the period check (increment 4).
 
 Implementation choices:
-- After a slot the transmit leaves SYNC `'0'` and the parity bit on the channels until the next transmit (D-59).
+- After a frame the transmit leaves SYNC `'0'` and the parity bit on the channels until the next transmit (D-59).
 - The receive recognizes bit 19 as the first sample with SYNC high whose rising edge is less than `config.clock_period` old, i.e. SYNC rose after the previous sample. A receive started inside a word therefore skips it.
 - A word with a bit other than `'0'`/`'1'` is returned as `RAW` already; the word-error alert for it follows in increment 4.
 
 Design change: the constructors are `impure function` (D-58, design 5.1 rev 0.14).
 
-**Testbench** (`tb/maintenance_tb/xy2_bfm_tb.vhd`): `p_controller` and `p_scan_head` synchronized with `await_barrier` (D-57); `p_controller` drives SYNC and the channels to `'0'` before its first slot (the BFM only drives them during a transmit, and `init_xy2_if_signals` leaves them `'Z'`); `p_sendck`; `p_recorder` stores per frame the rising SYNC time, SYNC-high and gap bits and the raw channel bits. Line patterns of every test word are written out by hand (type bits, data, parity).
+**Testbench** (`tb/maintenance_tb/xy2_bfm_tb.vhd`): `p_controller` and `p_scan_head` synchronized with `await_barrier` (D-57); `p_controller` drives SYNC and the channels to `'0'` before its first frame (the BFM only drives them during a transmit, and `init_xy2_if_signals` leaves them `'Z'`); `p_sendck`; `p_recorder` stores per frame the rising SYNC time, SYNC-high and gap bits and the raw channel bits. Line patterns of every test word are written out by hand (type bits, data, parity).
 
 | Test case | Result (NVC) |
 |-----------|--------------|
@@ -180,10 +181,10 @@ Evidence: `evidence/increment_1/regression_nvc.log`, `evidence/increment_1/teste
 
 **Source** (`src/xy2_bfm_pkg.vhd`):
 - `xy2_controller_transmit` applies `config.error_injection`: word errors are applied in `encode` (type bits, then parity over the bits sent, then the inversion); the frame loop runs for `sync_high_bit_periods + 1` bits, cutting the word or adding `'0'` bits. A word error on a `RAW` axis raises `TB_ERROR` and sends nothing. The completion log says "with error injection" when it was set.
-- `receive_slot` frames by SYNC (the frame ends at the first sample with SYNC low), raises the framing alert and returns the bits as sampled (D-60), or decodes and raises one word-error alert per axis (parity error, undefined type, bits other than `'0'`/`'1'`). It takes a deadline, so expect can share one timeout over several slots.
-- `xy2_scan_head_expect`: timeout from the parameter or `config.timeout`; `TB_ERROR` for `max_receptions = 0` without timeout; compares the word (type and value) per axis; the mismatch alert lists every differing axis of the last slot.
+- `receive_frame` frames by SYNC (the frame ends at the first sample with SYNC low), raises the framing alert and returns the bits as sampled (D-60), or decodes and raises one word-error alert per axis (parity error, undefined type, bits other than `'0'`/`'1'`). It takes a deadline, so expect can share one timeout over several frames.
+- `xy2_scan_head_expect`: timeout from the parameter or `config.timeout`; `TB_ERROR` for `max_receptions = 0` without timeout; compares the word (type and value) per axis; the mismatch alert lists every differing axis of the last frame.
 
-**Test cases** (`xy2_bfm_tb`): `expect_match_and_mismatch`, `receive_timeout`, `parity_error_injection`, `type_bits_error_injection`, `sync_length_error_injection`. Expected alerts are counted right after the step that raises them; the expect steps also check that the alert comes after the slots and not at the timeout (F-025). `transmit_raw_words` now expects the three word-error alerts of its undefined words. `check_alerts` moved to the architecture so both role processes use it.
+**Test cases** (`xy2_bfm_tb`): `expect_match_and_mismatch`, `receive_timeout`, `parity_error_injection`, `type_bits_error_injection`, `sync_length_error_injection`. Expected alerts are counted right after the step that raises them; the expect steps also check that the alert comes after the frames and not at the timeout (F-025). `transmit_raw_words` now expects the three word-error alerts of its undefined words. `check_alerts` moved to the architecture so both role processes use it.
 
 | Run | Result |
 |-----|--------|
@@ -202,16 +203,16 @@ Mutations (scratch copies, `evidence/increment_2/mutate.py`, one log each):
 ### 3.4 Increment 3 – BFM status
 
 **Source** (`src/xy2_bfm_pkg.vhd`):
-- New `xy2_controller_transmit_and_receive_status`. Both transmit procedures share the private `transmit_slot`, which samples the status lines on the rising edges (status bit n with forward bit n + 1) and, for status, returns at the rising edge after the slot where status bit 0 is sampled. Status words are `RAW` on the axes in use, `NO_WORD` beyond. `TB_ERROR` and nothing sent with `status_enabled = false` (D-62) or a SYNC length other than 19.
-- A transmit called at the time of a rising SENDCK edge starts on it (`at_rising_edge`, D-61), so slots after a status transmit stay back to back.
-- `receive_slot` drives `config.default_status` with `status_enabled`: one bit per forward sample on the falling edge, bit 19 first, `'0'` after bit 0 in a too long frame, cut off when SYNC falls early; only the status lines of the axes in use. The lines keep the last bit between frames (D-63). Receive and expect raise `TB_ERROR` for a `default_status` word other than `RAW` on an axis in use and return at once.
+- New `xy2_controller_transmit_and_receive_status`. Both transmit procedures share the private `transmit_frame`, which samples the status lines on the rising edges (status bit n with forward bit n + 1) and, for status, returns at the rising edge after the frame where status bit 0 is sampled. Status words are `RAW` on the axes in use, `NO_WORD` beyond. `TB_ERROR` and nothing sent with `status_enabled = false` (D-62) or a SYNC length other than 19.
+- A transmit called at the time of a rising SENDCK edge starts on it (`at_rising_edge`, D-61), so frames after a status transmit stay back to back.
+- `receive_frame` drives `config.default_status` with `status_enabled`: one bit per forward sample on the falling edge, bit 19 first, `'0'` after bit 0 in a too long frame, cut off when SYNC falls early; only the status lines of the axes in use. The lines keep the last bit between frames (D-63). Receive and expect raise `TB_ERROR` for a `default_status` word other than `RAW` on an axis in use and return at once.
 - New private helpers `drive_status`, `status_value`, `default_status_is_valid`, `status_bit`, `sample_status`, `status_words`, `at_rising_edge`. They are package-level subprograms with explicit parameters, not nested ones (F-024).
 
 **Testbench** (`xy2_bfm_tb`):
 - The recorder now also samples the status lines on the rising edge after each forward sample, and stores a frame at the rising edge after its last sample (so status bit 0 is included).
 - New `p_status_edge_check`: an alert if a status line changes anywhere other than on a falling SENDCK edge. It runs in every test case.
 - `status_transfer`: status disabled (lines stay `'Z'`, transmit-and-receive-status raises `TB_ERROR` and sends nothing); 2 axes, back to back, with a different default status per frame (returned and recorded bit-exact, 20 periods between rising SYNC edges, `z_stat` stays `'Z'`); 3 axes; status in frames with SYNC 18 (cut off before bit 0) and 21 (`'0'` after bit 0); `TB_ERROR` for transmit-and-receive-status with SYNC 18 and for a non-`RAW` `default_status`.
-- `clock_rates`: at 500, 250 and 100 ns, 3 axes with status, two back-to-back slots per rate: words and status bit-exact, slot spacing 20 periods. At 100 ns the scan head's `hold_time` is set to half the period, because the 10 MHz clock with 50 % duty cycle leaves only that.
+- `clock_rates`: at 500, 250 and 100 ns, 3 axes with status, two back-to-back frames per rate: words and status bit-exact, frame spacing 20 periods. At 100 ns the scan head's `hold_time` is set to half the period, because the 10 MHz clock with 50 % duty cycle leaves only that.
 
 | Run | Result |
 |-----|--------|
@@ -224,7 +225,7 @@ Mutations (scratch copies, `evidence/increment_3/mutate.py`, run by `evidence/in
 | Status bits driven bit 0 first | `status_transfer`, `clock_rates` |
 | Status driven on the lines of unused axes | `status_transfer` |
 | Transmit always waits for the next rising edge | `status_transfer`, `clock_rates` |
-| Status bit 0 sampled on the falling edge where the slot ends | `status_transfer`, `clock_rates` |
+| Status bit 0 sampled on the falling edge where the frame ends | `status_transfer`, `clock_rates` |
 | `status_enabled` not checked in transmit-and-receive-status | `status_transfer` |
 | `default_status` not checked | `status_transfer` |
 
@@ -233,7 +234,7 @@ Findings during the increment: F-026 (testbench read a frame before the recorder
 ### 3.5 Increment 4 – BFM timing checks
 
 **Source** (`src/xy2_bfm_pkg.vhd`):
-- `receive_slot` is now one loop over SENDCK edges and timed wakes, instead of waiting for falling edges only. The checks run while a receive or expect runs, in package-level helpers (no nested subprograms, F-024): `init_line_checks` (state at the call from the signal attributes; only real edges count, not `'Z'` → `'0'` at time 0), `check_period`, `check_clock_stop`, `check_setup`, `check_hold`, `track_sync_fall`, `check_gap`, `next_check_time`, `time_since_line_change`.
+- `receive_frame` is now one loop over SENDCK edges and timed wakes, instead of waiting for falling edges only. The checks run while a receive or expect runs, in package-level helpers (no nested subprograms, F-024): `init_line_checks` (state at the call from the signal attributes; only real edges count, not `'Z'` → `'0'` at time 0), `check_period`, `check_clock_stop`, `check_setup`, `check_hold`, `track_sync_fall`, `check_gap`, `next_check_time`, `time_since_line_change`.
 - Period: a period shorter than `clock_period - clock_period_margin` is checked at the rising edge; a too long period and a stopped clock give one alert when `clock_period + clock_period_margin` has passed, one resolution step after the limit (`std.env.resolution_limit`) so that an edge exactly at the limit is seen first (D-65).
 - Setup at each falling edge from `'last_event` of SYNC and the channels in use; hold at `falling edge + hold_time` (or at the next falling edge), at most one of the two per edge.
 - Gap: the falling SYNC transition is tracked at every wake, so a fall before the call counts; threshold `clock_period + clock_period_margin`.
@@ -242,8 +243,8 @@ Findings during the increment: F-026 (testbench read a frame before the recorder
 
 **Testbench** (`xy2_bfm_tb`):
 - New test cases `clock_period_check` (gap without clock alert, one long and one short period, both inside a 30 ns margin, stopped clock: alert between 1 ns before and 1 ns after one period, receive still ends at its timeout), `setup_hold_check` (data on the rising edge and a change 70 ns before the edge pass; 20 ns before on X, 70 ns after on Y, SYNC falling 20 ns before the edge fail; `NO_ALERT`), `gap_check`, `invalid_line_levels`, `transmit_without_clock`. The setup/hold values lie between the two limits, so swapped limits are noticed.
-- `drive_slot_by_hand` drives `C_SLOT_A` without the BFM, with a late or `'X'` SYNC at the last bit; `change_one_period` changes one SENDCK period.
-- The scan head uses `gap_severity => NO_ALERT` except in `gap_check`, because test steps leave gaps between slots.
+- `drive_frame_by_hand` drives `C_FRAME_A` without the BFM, with a late or `'X'` SYNC at the last bit; `change_one_period` changes one SENDCK period.
+- The scan head uses `gap_severity => NO_ALERT` except in `gap_check`, because test steps leave gaps between frames.
 - `check_alerts` now raises `TB_FAILURE` on a mismatch, and every step counts its alerts right after the BFM call, before checking the returned values (F-027).
 
 | Run | Result |
@@ -295,7 +296,7 @@ Mutations (scratch copies, `evidence/increment_5a/mutate.py`, `run_mutations.sh`
 | No role check in transmit / receive / expect (3 mutations) | `role_and_argument_errors` |
 | Generics not applied at start | `sendck_generation`, `transmit_and_receive`, `role_and_argument_errors` |
 | Run-time change not detected / only `num_axes` detected / not set back (3 mutations) | `role_and_argument_errors` |
-| SYNC not driven `'0'` before the first slot; channel Z driven with 2 axes | `sendck_generation` |
+| SYNC not driven `'0'` before the first frame; channel Z driven with 2 axes | `sendck_generation` |
 | Receive result routing inverted (results go to the scoreboard, `fetch_result` finds none) | `transmit_and_receive`, `role_and_argument_errors` |
 | Expect ignores `alert_level` / `max_receptions` / its timeout (3 mutations) | `transmit_and_receive` |
 | `insert_delay` without the `clock_period` check / check allows 0 ns / default period used instead of the configured one (3 mutations) | `role_and_argument_errors` |
@@ -306,16 +307,16 @@ Decisions in this increment: D-66 (SENDCK with an invalid pair) and D-67 (run-ti
 ### 3.7 Increment 5b – VVC continuous stream
 
 **Source** (`src/xy2_vvc.vhd`):
-- New process `p_stream` (controller role, own generate): drives SYNC and the channels, `'0'` from time 0. At every rising SENDCK edge it sends the slot the executor has requested, if any; otherwise one gap bit (SYNC and the channels in use `'0'`) before every axis in use has sent a position word, and one repeat slot of each axis's last position word afterwards, sent with the BFM transmit and a copy of the configuration without error injection and with `ID_NEVER` for the BFM logs. "Repeating …" is logged once (`id_for_bfm`) when repeating starts.
-- Request handshake as in `p2l2_vip_pwm`: signal `slot_req` (`idx`, the command record, the BFM configuration read when the command executes) and `slot_ack` (`idx` of the last slot sent). `CONTROLLER_TRANSMIT` posts the request and waits for the acknowledge; Transaction Info is `IN_PROGRESS` from posting to the acknowledge.
-- After a sent slot, `remember_positions` keeps the position words (not command or raw words); a slot the BFM rejects (words that do not fit `num_axes`) is not kept.
+- New process `p_stream` (controller role, own generate): drives SYNC and the channels, `'0'` from time 0. At every rising SENDCK edge it sends the frame the executor has requested, if any; otherwise one gap bit (SYNC and the channels in use `'0'`) before every axis in use has sent a position word, and one repeat frame of each axis's last position word afterwards, sent with the BFM transmit and a copy of the configuration without error injection and with `ID_NEVER` for the BFM logs. "Repeating …" is logged once (`id_for_bfm`) when repeating starts.
+- Request handshake as in `p2l2_vip_pwm`: signal `slot_req` (`idx`, the command record, the BFM configuration read when the command executes) and `slot_ack` (`idx` of the last frame sent). `CONTROLLER_TRANSMIT` posts the request and waits for the acknowledge; Transaction Info is `IN_PROGRESS` from posting to the acknowledge.
+- After a sent frame, `remember_positions` keeps the position words (not command or raw words); a frame the BFM rejects (words that do not fit `num_axes`) is not kept.
 - Executor as generated: blocks on an empty queue, activity register and `executor_is_busy` handled by the framework procedures; `C_EXECUTOR_ID` back in the executor. `INSERT_DELAY` is the generated wait, with the `clock_period` check of D-68; the stream keeps running meanwhile. The interpreter no longer writes the activity register.
 - The scan-head role is unchanged; its status process comes with increment 7.
 
 **Testbench** (`tb/maintenance_tb/xy2_vvc_tb.vhd`):
 - New line recorder for links A and B (`record_frames`, a concurrent procedure call per link): SYNC rise time, SYNC-high bits, gap bits and the bits per channel of each frame, in a ring buffer of 64 frames; helpers `frame`, `await_frame`, `await_frame_from`, `check_repeats`.
-- `continuous_stream`: no frame before the first command; a rejected slot (`TB_ERROR`) and a slot with a raw word on X do not start the stream; channels `'0'` in the gap; a slot before the stream starts at the next rising edge; `await_completion` returns after the slot; the stream starts after a slot with a command word, and the first repeat slot carries X from that slot and Y from the slot before (line bits from the recorder, decoded words by scan-head expect); link B (3 axes) the same with commands on Y and Z; four queued slots, issued in the middle of a repeat slot, follow back to back, the first within one slot, the repeat slot after them exactly 4 × 20 periods after the first, and `await_completion` returns only after the last; `insert_delay` of 5 slot times plus a quarter bit period (ending in the low phase before a boundary) and of 60 cycles (ending on a falling edge) gives exactly 5 and 3 repeat slots, back to back, with the next slot at the following boundary; with an `insert_delay` as the last command, the repeat slots continue back to back at the boundary where it ends, also after `await_completion` has returned. The scan heads run with `gap_severity => NO_ALERT` during the two stream-start steps (F-032).
-- `transmit_and_receive`: the expect with its own timeout uses scan head 7 on link C, because link B now streams and would deliver a non-matching repeat slot before the timeout.
+- `continuous_stream`: no frame before the first command; a rejected frame (`TB_ERROR`) and a frame with a raw word on X do not start the stream; channels `'0'` in the gap; a frame before the stream starts at the next rising edge; `await_completion` returns after the frame; the stream starts after a frame with a command word, and the first repeat frame carries X from that frame and Y from the frame before (line bits from the recorder, decoded words by scan-head expect); link B (3 axes) the same with commands on Y and Z; four queued frames, issued in the middle of a repeat frame, follow back to back, the first within one frame, the repeat frame after them exactly 4 × 20 periods after the first, and `await_completion` returns only after the last; `insert_delay` of 5 frame times plus a quarter bit period (ending in the low phase before a boundary) and of 60 cycles (ending on a falling edge) gives exactly 5 and 3 repeat frames, back to back, with the next frame at the following boundary; with an `insert_delay` as the last command, the repeat frames continue back to back at the boundary where it ends, also after `await_completion` has returned. The scan heads run with `gap_severity => NO_ALERT` during the two stream-start steps (F-032).
+- `transmit_and_receive`: the expect with its own timeout uses scan head 7 on link C, because link B now streams and would deliver a non-matching repeat frame before the timeout.
 
 | Run | Result |
 |-----|--------|
@@ -326,12 +327,12 @@ Mutations (scratch copies of the final files, `evidence/increment_5b/mutate.py`,
 | Mutation | Detected by |
 |----------|-------------|
 | Command words repeated / raw words start the stream | `continuous_stream` |
-| A rejected slot (words that do not fit `num_axes`) counts for the repeat slots | `role_and_argument_errors`, `continuous_stream` |
+| A rejected frame (words that do not fit `num_axes`) counts for the repeat frames | `role_and_argument_errors`, `continuous_stream` |
 | The stream starts once X alone has a position | `continuous_stream` |
 | Channels not driven `'0'` in gap bits | `continuous_stream` |
-| `p_stream` does not take requests while repeating / takes them one slot late | `continuous_stream` |
-| Executor does not wait for the slot's acknowledge | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
-| Slot sent with the default instead of the VVC's BFM configuration | `transmit_and_receive`, `continuous_stream` |
+| `p_stream` does not take requests while repeating / takes them one frame late | `continuous_stream` |
+| Executor does not wait for the frame's acknowledge | `transmit_and_receive`, `role_and_argument_errors`, `continuous_stream` |
+| Frame sent with the default instead of the VVC's BFM configuration | `transmit_and_receive`, `continuous_stream` |
 | `insert_delay` with a time / with cycles ignored | `continuous_stream` (cycles also `role_and_argument_errors`) |
 
 Decisions in this increment: D-70 (`insert_delay` with cycles uses the configured `clock_period` also on a controller, Q-23 a); D-71 (stream process fed by requests, executor as generated; change after approval of Phase 3 – VVC architecture, approved 2026-12-03). Findings: F-031 (`await_completion` returned before a queued command ran), F-032 (gap alert in the first test run, testbench), F-033 (three mutations survived the first test version), F-034 (stream architecture without a precedent comparison).
@@ -341,11 +342,11 @@ Decisions in this increment: D-70 (`insert_delay` with cycles uses the configure
 **Source:**
 - `vvc_cmd_pkg.vhd`: command fields `error_injection` (transmit, as in the configuration when the method was called) and `num_bit_periods` (insert gap). `transaction_pkg.vhd`: operation `CONTROLLER_INSERT_GAP`.
 - `vvc_methods_pkg.vhd`: `xy2_controller_transmit` copies `bfm_config.error_injection` of the addressed instance into the command; with `ALL_INSTANCES` it sends none and raises one `TB_ERROR`, naming the first instance with error injection set (D-73). New `xy2_controller_insert_gap(num_bit_periods)`; method comments state the copy at call time and when a gap completes.
-- `xy2_vvc.vhd`: the request to `p_stream` (`stream_req`/`stream_ack`, renamed from `slot_req`/`slot_ack`) carries a slot or a gap. The executor builds the request configuration from the VVC configuration with the command's error injection. `p_stream` runs a gap request with `send_gap`: SYNC and the channels `'0'` from the slot boundary, completing at the falling edge of the last gap bit (D-72), at once when `terminate_current_cmd` is active; repeating is logged again after a gap. Repeat slots keep using a copy without error injection. Insert-gap on a scan head raises the other-role `TB_ERROR`.
+- `xy2_vvc.vhd`: the request to `p_stream` (`stream_req`/`stream_ack`, renamed from `slot_req`/`slot_ack`) carries a frame or a gap. The executor builds the request configuration from the VVC configuration with the command's error injection. `p_stream` runs a gap request with `send_gap`: SYNC and the channels `'0'` from the frame boundary, completing at the falling edge of the last gap bit (D-72), at once when `terminate_current_cmd` is active; repeating is logged again after a gap. Repeat frames keep using a copy without error injection. Insert-gap on a scan head raises the other-role `TB_ERROR`.
 
 **Testbench** (`xy2_vvc_tb.vhd`):
-- `error_injection`: link A, P inverted on Y, set before and set back right after the call, queued behind another slot so the configuration has been restored before it executes: one parity alert, the recorder shows only Y bit 0 inverted, the repeat slot after it correct. Type bits `010` on X with the setting kept for three repeat slots: one word-error alert, X bits 19..17 = `010` in the injected slot and `001` in every repeat slot. Link B (3 axes) SYNC high for 21 bit periods: one framing alert, 22 bits per axis (the word, then `00`), the repeat slot back to back and correctly framed. Transmit to `ALL_INSTANCES` with error injection set: one `TB_ERROR` plus the five rejections of the other instances (`C_ALL_INSTANCES_REJECTIONS`), slot sent without the inverted P; without error injection only the rejections.
-- `insert_gap`: transmit, gap of 5, transmit: SYNC and channels `'0'` at the falling edge of each of the 5 gap bits, SYNC high at the next; recorder: 5 gap bits and exactly 25 periods between the rising SYNC edges; one gap alert from scan head 2 with the default configuration. A gap of 3 as the last command: repeat slots of the slot before it, back to back after the gap; no alert with `gap_severity => NO_ALERT`. Insert-gap on a scan head: `TB_ERROR`.
+- `error_injection`: link A, P inverted on Y, set before and set back right after the call, queued behind another frame so the configuration has been restored before it executes: one parity alert, the recorder shows only Y bit 0 inverted, the repeat frame after it correct. Type bits `010` on X with the setting kept for three repeat frames: one word-error alert, X bits 19..17 = `010` in the injected frame and `001` in every repeat frame. Link B (3 axes) SYNC high for 21 bit periods: one framing alert, 22 bits per axis (the word, then `00`), the repeat frame back to back and correctly framed. Transmit to `ALL_INSTANCES` with error injection set: one `TB_ERROR` plus the five rejections of the other instances (`C_ALL_INSTANCES_REJECTIONS`), frame sent without the inverted P; without error injection only the rejections.
+- `insert_gap`: transmit, gap of 5, transmit: SYNC and channels `'0'` at the falling edge of each of the 5 gap bits, SYNC high at the next; recorder: 5 gap bits and exactly 25 periods between the rising SYNC edges; one gap alert from scan head 2 with the default configuration. A gap of 3 as the last command: repeat frames of the frame before it, back to back after the gap; no alert with `gap_severity => NO_ALERT`. Insert-gap on a scan head: `TB_ERROR`.
 
 | Run | Result |
 |-----|--------|
@@ -356,7 +357,7 @@ Mutations (`evidence/increment_6/mutate.py`, `run_mutations.sh`, one log each, `
 | Mutation | Detected by |
 |----------|-------------|
 | Error injection read at execution instead of the copy / not copied at all | `error_injection` |
-| Repeat slots use the configured error injection | `error_injection` |
+| Repeat frames use the configured error injection | `error_injection` |
 | No `TB_ERROR` for `ALL_INSTANCES` with error injection set | `error_injection` |
 | Gap length not stored / one bit short / gap completes at the rising edge (one bit long) | `insert_gap` |
 | Channels not driven `'0'` in the gap | `insert_gap` |
@@ -370,13 +371,13 @@ Decisions in this increment: D-72 (insert-gap completes at the falling edge of i
 **Source:**
 - `xy2_bfm_pkg.vhd`: new public procedure `xy2_scan_head_transmit_status` (D-74): drives a RAW status word per axis in one status frame with the timing of `xy2_scan_head_receive`, without sampling or checking the forward words. Called at the falling edge that samples bit 19, it drives that frame, otherwise the next; a frame with SYNC falling early cuts the status off; `config.timeout` and `terminate_loop` end the wait for a frame; `TB_ERROR`, nothing driven, with status disabled or a word other than `RAW`.
 - `vvc_methods_pkg.vhd`: `xy2_controller_transmit_and_receive_status`, `xy2_controller_receive_status` and `xy2_scan_head_transmit_status` as in the API preview. `transaction_pkg.vhd`: the three operations. `vvc_cmd_pkg.vhd`: the `words` field also carries the status of a transmit-status (comment only, no new field).
-- `xy2_vvc.vhd`, controller role: the status commands go through `p_stream` like a transmit; receive-status sends a repeat slot of the last positions and returns its status, `TB_ERROR` before the stream has started. The acknowledge carries the status, which the executor stores as the command's result. After a status slot, which returns at the next slot boundary, `p_stream` waits within that time step until the executor posts the next request or reports through `stream_no_request` that none follows (D-75), so queued slots stay back to back.
+- `xy2_vvc.vhd`, controller role: the status commands go through `p_stream` like a transmit; receive-status sends a repeat frame of the last positions and returns its status, `TB_ERROR` before the stream has started. The acknowledge carries the status, which the executor stores as the command's result. After a status frame, which returns at the next frame boundary, `p_stream` waits within that time step until the executor posts the next request or reports through `stream_no_request` that none follows (D-75), so queued frames stay back to back.
 - `xy2_vvc.vhd`, scan-head role: new process `p_status` (only with `GC_STATUS_ENABLED`): status lines of the axes in use `'0'` from time 0; at every frame start it drives the status armed by a transmit-status, else `bfm_config.default_status`, with `xy2_scan_head_transmit_status`. An invalid default status raises `TB_ERROR` once until it changes, and no status frame is driven meanwhile. Transmit-status arms the next frame; while an earlier armed status has not gone out, it waits for its frame, at most `bfm_config.timeout`, `terminate_current_command` ends the wait (D-76). Receive and expect run with the status disabled in the BFM configuration, because `p_status` drives the status lines. Status commands on the other role, with status disabled, or with a word other than `RAW` raise `TB_ERROR`.
 
 **Testbench:**
 - `xy2_bfm_tb.vhd`, `transmit_status_without_receive`: status read back bit-exact by transmit-and-receive-status; the frame chosen by the time of the call; SYNC 18 cuts the status off before bit 0, SYNC 21 gives the status word followed by two `'0'` bits; timeout alert without frames and `terminate_loop`; `TB_ERROR` with status disabled and for a word other than `RAW`.
-- `xy2_vvc_tb.vhd`, `status_commands`: status lines `'0'` before the first frame; receive-status before the stream has started raises `TB_ERROR`; link B (3 axes): a second transmit-status waits for the frame of the first, with timeout and terminate; link A: the default status in every frame; two transmit-status in consecutive frames, with the status commands and transmits back to back (20 periods between rising SYNC edges), and a scan-head receive during the frame of the second status receiving its slot while the controller reads that status bit-exact (F-041); a delay after a status command holds the positions with repeat slots, without a gap; a changed default status from the next frame on; an invalid default status raises `TB_ERROR` once until it changes; invalid status commands raise `TB_ERROR`.
-- `status_disabled`: link C, controller status commands raise `TB_ERROR` and the scan head leaves the status lines `'Z'`; link A, the passive scan head 3 receives the same slots as scan head 2 and drives nothing.
+- `xy2_vvc_tb.vhd`, `status_commands`: status lines `'0'` before the first frame; receive-status before the stream has started raises `TB_ERROR`; link B (3 axes): a second transmit-status waits for the frame of the first, with timeout and terminate; link A: the default status in every frame; two transmit-status in consecutive frames, with the status commands and transmits back to back (20 periods between rising SYNC edges), and a scan-head receive during the frame of the second status receiving its frame while the controller reads that status bit-exact (F-041); a delay after a status command holds the positions with repeat frames, without a gap; a changed default status from the next frame on; an invalid default status raises `TB_ERROR` once until it changes; invalid status commands raise `TB_ERROR`.
+- `status_disabled`: link C, controller status commands raise `TB_ERROR` and the scan head leaves the status lines `'Z'`; link A, the passive scan head 3 receives the same frames as scan head 2 and drives nothing.
 - `clock_reconfiguration`: link A reconfigured to 250 ns and 100 ns, transmit-status before the expects (F-039); words and status received, no checker alerts.
 - Waits for a rising SYNC edge are bounded by `C_AWAIT_TIMEOUT` (helper `await_sync_rise`), so a VVC that stops sending frames fails the test instead of hanging while SENDCK keeps simulation time running.
 
@@ -388,10 +389,10 @@ Mutations (`evidence/increment_7/mutate.py`, `run_mutations.sh`, one log each, `
 
 | Mutation | Detected by |
 |----------|-------------|
-| After a status slot `p_stream` neither waits for the executor nor marks the slot boundary / does not wait for the executor | `status_commands`, `clock_reconfiguration` |
-| Executor does not report an empty queue after a status slot | `status_commands`, `clock_reconfiguration` |
+| After a status frame `p_stream` neither waits for the executor nor marks the frame boundary / does not wait for the executor | `status_commands`, `clock_reconfiguration` |
+| Executor does not report an empty queue after a status frame | `status_commands`, `clock_reconfiguration` |
 | Executor does not report a command that `p_stream` does not run | `status_commands` |
-| Status of the slot not returned as the result | `status_commands`, `status_disabled`, `clock_reconfiguration` |
+| Status of the frame not returned as the result | `status_commands`, `status_disabled`, `clock_reconfiguration` |
 | Armed status ignored / armed status never marked as taken | `status_commands`, `clock_reconfiguration` |
 | A second transmit-status replaces the first | `status_commands` |
 | Wait for the earlier armed status not ended by terminate | `status_commands` |
@@ -403,4 +404,37 @@ Mutations (`evidence/increment_7/mutate.py`, `run_mutations.sh`, one log each, `
 | BFM transmit-status: frame not ended when SYNC falls | `transmit_status_without_receive`, `status_commands`, `clock_reconfiguration` |
 | BFM transmit-status: `terminate_loop` ignored | `transmit_status_without_receive` |
 
-Decisions in this increment: D-74 (public BFM procedure `xy2_scan_head_transmit_status`), D-75 (back to back after status slots), D-76 (a transmit-status waits for an earlier armed status), all a change after approval of Phase 2 – VVC features and Phase 3 – VVC architecture, approved by the user on 2026-12-09 (design rev 0.25). Findings: F-037 (private helper not visible to the VVC), F-038 (repeat slot after every status command), F-039 (transmit-status queued behind the expects, testbench), F-040 (unbounded SYNC waits hung a mutation run), F-041 (receive driving the status lines not detected).
+Decisions in this increment: D-74 (public BFM procedure `xy2_scan_head_transmit_status`), D-75 (back to back after status frames), D-76 (a transmit-status waits for an earlier armed status), all a change after approval of Phase 2 – VVC features and Phase 3 – VVC architecture, approved by the user on 2026-12-09 (design rev 0.25). Findings: F-037 (private helper not visible to the VVC), F-038 (repeat frame after every status command), F-039 (transmit-status queued behind the expects, testbench), F-040 (unbounded SYNC waits hung a mutation run), F-041 (receive driving the status lines not detected).
+
+### 3.10 Increment 8 – VVC reception, scoreboard and Transaction Info
+
+**Source:**
+- `vvc_methods_pkg.vhd`: `t_vvc_config` field `skip_unchanged_frames` (default `false`), described at `xy2_scan_head_receive`. The Transaction Info procedures fill the fields per command (design 5.4, D-77): the configuration overload at `IN_PROGRESS` and `COMPLETED`, the result overload with the received words or status at `COMPLETED`; reset to the default after each VVC command.
+- `transaction_pkg.vhd`: `t_base_transaction` with `words`, `words_exp`, `status`, `error_injection`, `num_bit_periods`.
+- `xy2_vvc.vhd`: the scan-head receive with `skip_unchanged_frames` runs `receive_new_frame`, a loop over the public BFM receive with the time left until the timeout from the command start, one log line with the number of frames skipped and one timeout alert (D-79). The reference is the frame of the last receive that returned one; a command executed with the option off clears it. The stream acknowledge carries the words of a receive-status repeat frame for the Transaction Info. `C_NO_STATUS` renamed to `C_NOTHING_RECEIVED`, since it now also stands for "no frame received".
+- Terminology (D-80, D-81): "frame" replaces "word slot" in every comment, log and alert message and identifier of the source and the testbenches (`receive_frame`, `transmit_frame`, `send_repeat_frame`, `receive_new_frame`, `C_FRAME_TIME`, …); the option is `skip_unchanged_frames`.
+
+**Testbench** (`xy2_vvc_tb.vhd`):
+- Transaction Info recorder for controller A and scan head A (`record_transactions`, a copy of the record at every trigger pulse) and `check_transaction`.
+- `stream_reception`: expect with `max_receptions = 0` over four positions held by repeat frames; receive with `skip_unchanged_frames`: the first receive returns the next frame, an expect between two receives does not change the reference, the repeat frames of a position are skipped; a receive after the option was off for a command has no reference; the skipped frames count against `bfm_config.timeout` (alert between 5 and 6 frame times after the start, nothing returned); a receive started inside a frame returns the next frame; link C without frames: receive times out with and without the option.
+- `scoreboard`: receive with `TO_SB` on scan head 2 and the passive scan head 3, with `skip_unchanged_frames`, each of four positions matched once; controller transmit-and-receive-status and receive-status with `TO_SB`; a mismatch is reported and counted.
+- `scan_head_checks`: word-error severity `WARNING` and framing severity `NOTE` from `shared_xy2_vvc_config` (one alert each); link C at 400 ns against an expected 500 ns: no alert with `NO_ALERT`, `WARNING` alerts with `WARNING`.
+- `framework_methods`: Transaction Info: two updates (`IN_PROGRESS`, `COMPLETED`) per command with the fields of design 5.4, none for repeat frames or default status frames, for four controller and three scan-head commands; `terminate_current_command` ends `insert_delay`, an insert-gap (the next frame follows after 20 to 41 gap bits instead of 100) and a waiting receive with and without `skip_unchanged_frames`, without alert; a frame that has started is sent completely; `flush_command_queue` removes queued frames and the stream keeps repeating back to back; multicast `insert_delay`/`await_completion` with `ALL_INSTANCES`, broadcast `insert_delay` and `terminate_all_commands` (F-042: the broadcast `await_completion` is not supported by current VVCs; the test awaits with `ALL_INSTANCES`).
+
+| Run | Result |
+|-----|--------|
+| NVC regression | **PASS**, 31 of 31 (`evidence/increment_8/regression_nvc.log`, tested state `evidence/increment_8/tested_state.txt`, HEAD `d3088435` + uncommitted files) |
+
+Mutations (`evidence/increment_8/mutate.py`, `run_mutations.sh`, one log each, `mutation_summary.txt`): 18 of 18 detected, including the survivor of increment 6 (terminate of a gap).
+
+| Mutation | Detected by |
+|----------|-------------|
+| `skip_unchanged_frames` ignored / reference not updated | `stream_reception`, `scoreboard` |
+| Reference kept after a command with the option off | `stream_reception` |
+| Timeout restarts for every skipped frame / no timeout alert while skipping | `stream_reception` |
+| Timeout alert for a terminated receive with the option | `framework_methods` |
+| Received words / controller status not sent to the scoreboard with `TO_SB` | `scoreboard` |
+| Transaction Info: words of a transmit, error injection read from the configuration instead of the command, gap length, expected words, armed status, received status, words of a receive-status repeat frame missing; `COMPLETED` of a receive not published; not reset after a command | `framework_methods` |
+| Insert-gap ignores `terminate_current_cmd` | `framework_methods` |
+
+Decisions in this increment: D-77 (Transaction Info content per command) and D-78 (no test for the log message of the repeat start), approved by the user on 2026-12-09; D-79 (receive loop for `skip_unchanged_frames`), taken during implementation, for review; D-80 (term "frame") and D-81 (name `skip_unchanged_frames`), a change after approval of Phases 1–3 asked for by the user and approved on 2026-12-09. Findings: F-042 (broadcast `await_completion` not supported by current VVCs), F-043 (two test errors in the first `scoreboard` run).

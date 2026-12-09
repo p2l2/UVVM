@@ -51,8 +51,8 @@ architecture func of xy2_vvc_tb is
 
   constant C_CLOCK_PERIOD    : time := C_XY2_CLOCK_PERIOD_DEFAULT;
   constant C_CLOCK_HIGH_TIME : time := C_XY2_BFM_CONFIG_DEFAULT.clock_high_time;
-  constant C_AWAIT_TIMEOUT   : time := 100 us; -- longest wait for a VVC, ten word slots at 2 MHz
-  constant C_SLOT_TIME       : time := C_XY2_WORD_LENGTH * C_CLOCK_PERIOD;
+  constant C_AWAIT_TIMEOUT   : time := 100 us; -- longest wait for a VVC, ten frames at 2 MHz
+  constant C_FRAME_TIME       : time := C_XY2_WORD_LENGTH * C_CLOCK_PERIOD;
 
   type t_words_array is array (natural range <>) of t_xy2_axis_words;
 
@@ -81,7 +81,9 @@ architecture func of xy2_vvc_tb is
     xy2_axis_words(xy2_position_18("01" & x"5555"), xy2_position_16(x"7FFF"), xy2_command(code => x"AB", param => x"CD"))
   );
 
-  constant C_SLOT_A : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"1234"), xy2_position_16(x"5678"));
+  constant C_NO_WORDS : t_xy2_axis_words := (others => C_XY2_NO_WORD);
+
+  constant C_FRAME_A : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"1234"), xy2_position_16(x"5678"));
 
   -- Positions held by the stream, 16-bit and 18-bit mixed
   constant C_PATH : t_words_array(0 to 3) := (
@@ -275,6 +277,48 @@ architecture func of xy2_vvc_tb is
     end loop;
   end procedure check_words;
 
+  -- Transaction Info recorder: a copy of the base transaction at every trigger pulse of one VVC instance
+  constant C_MAX_TRANSACTIONS : positive := 64;
+  type t_transaction_array is array (0 to C_MAX_TRANSACTIONS - 1) of t_base_transaction;
+
+  signal transactions_controller_a     : t_transaction_array;
+  signal num_transactions_controller_a : natural := 0;
+  signal transactions_scan_head_a      : t_transaction_array;
+  signal num_transactions_scan_head_a  : natural := 0;
+
+  procedure record_transactions(
+    signal   trigger          : in  std_logic;
+    constant vvc_instance_idx : in  natural;
+    signal   transactions     : out t_transaction_array;
+    signal   num_transactions : out natural
+  ) is
+    variable v_count : natural := 0;
+  begin
+    num_transactions <= 0;
+    loop
+      wait until trigger = '1';
+      transactions(v_count mod C_MAX_TRANSACTIONS) <= shared_xy2_vvc_transaction_info(vvc_instance_idx).bt;
+      v_count          := v_count + 1;
+      num_transactions <= v_count;
+    end loop;
+  end procedure record_transactions;
+
+  -- Operation, command index and status of a recorded transaction
+  procedure check_transaction(
+    constant transaction        : in t_base_transaction;
+    constant operation          : in t_operation;
+    constant cmd_idx            : in integer;
+    constant transaction_status : in t_transaction_status;
+    constant msg                : in string
+  ) is
+  begin
+    check_value(transaction.operation = operation, ERROR, msg & ": operation " & t_operation'image(transaction.operation) &
+                ", expected " & t_operation'image(operation), C_SCOPE);
+    check_value(transaction.vvc_meta.cmd_idx, cmd_idx, ERROR, msg & ": command index", C_SCOPE);
+    check_value(transaction.transaction_status = transaction_status, ERROR, msg & ": transaction status " &
+                t_transaction_status'image(transaction.transaction_status), C_SCOPE);
+  end procedure check_transaction;
+
 begin
 
   -----------------------------------------------------------------------------
@@ -290,6 +334,11 @@ begin
   p_record_a : record_frames(link_a, frames_a, num_frames_a);
   p_record_b : record_frames(link_b, frames_b, num_frames_b);
 
+  p_transactions_controller_a : record_transactions(global_xy2_vvc_transaction_trigger(C_CONTROLLER_A), C_CONTROLLER_A,
+                                                    transactions_controller_a, num_transactions_controller_a);
+  p_transactions_scan_head_a : record_transactions(global_xy2_vvc_transaction_trigger(C_SCAN_HEAD_A), C_SCAN_HEAD_A,
+                                                   transactions_scan_head_a, num_transactions_scan_head_a);
+
   ------------------------------------------------
   -- PROCESS: p_main
   ------------------------------------------------
@@ -302,6 +351,13 @@ begin
     variable v_idx     : natural;
     variable v_first   : natural;
     variable v_period  : time;
+    variable v_count   : natural;
+
+    -- Operations of the commands in the Transaction Info steps of framework_methods
+    type t_operation_array is array (natural range <>) of t_operation;
+    constant C_OPERATIONS_CONTROLLER : t_operation_array(0 to 3) := (CONTROLLER_TRANSMIT, CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS,
+                                                            CONTROLLER_RECEIVE_STATUS, CONTROLLER_INSERT_GAP);
+    constant C_OPERATIONS_SCAN_HEAD : t_operation_array(0 to 2) := (SCAN_HEAD_TRANSMIT_STATUS, SCAN_HEAD_RECEIVE, SCAN_HEAD_EXPECT);
 
     -- Frames first + 1 to first + num_repeats on link A repeat the line bits of frame first, back to back; the next
     -- frame follows back to back with other words
@@ -322,9 +378,9 @@ begin
                     msg & ": frame " & to_string(i - first) & " repeats the words", C_SCOPE);
       end loop;
       check_value(frame(frames_a, num_frames_a, C_LAST).bits /= frame(frames_a, num_frames_a, first).bits, ERROR,
-                  msg & ": the next slot follows after " & to_string(num_repeats) & " repeat slots", C_SCOPE);
+                  msg & ": the next frame follows after " & to_string(num_repeats) & " repeat frames", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, C_LAST).sync_rise_time - frame(frames_a, num_frames_a, first).sync_rise_time,
-                  (num_repeats + 1) * C_SLOT_TIME, ERROR, msg & ": time to the next slot", C_SCOPE);
+                  (num_repeats + 1) * C_FRAME_TIME, ERROR, msg & ": time to the next frame", C_SCOPE);
     end procedure check_repeats;
   begin
     -- To avoid that log files from different test cases (run in separate
@@ -345,7 +401,7 @@ begin
       check_value(link_a.sendck, '0', ERROR, "link A: SENDCK '0' at time 0", C_SCOPE);
       check_value(link_b.sendck, '0', ERROR, "link B: SENDCK '0' at time 0", C_SCOPE);
       check_value(link_c.sendck, '0', ERROR, "link C: SENDCK '0' at time 0", C_SCOPE);
-      -- The controllers drive SYNC and the channels in use '0' before the first slot
+      -- The controllers drive SYNC and the channels in use '0' before the first frame
       check_value(link_a.sync, '0', ERROR, "link A: SYNC '0'", C_SCOPE);
       check_value(link_a.channel_x, '0', ERROR, "link A: CHANNEL_X '0'", C_SCOPE);
       check_value(link_a.channel_y, '0', ERROR, "link A: CHANNEL_Y '0'", C_SCOPE);
@@ -367,7 +423,7 @@ begin
       check_alerts("generic configuration");
 
       log(ID_LOG_HDR, "A change during a word applies from the next rising edge", C_SCOPE);
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot during which the clock changes");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "frame during which the clock changes");
       await_sync_rise(link_a.sync, "link A");
       v_rise := now;
       wait for 100 ns;                  -- within the high phase of the first bit
@@ -410,56 +466,56 @@ begin
       increment_expected_alerts_and_stop_limit(ERROR, 3);
       for i in C_WORDS_2_AXES'range loop
         if i mod 2 = 0 then
-          xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "slot " & to_string(i));
+          xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "frame " & to_string(i));
           v_cmd_idx(i) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
         else
-          xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_WORDS_2_AXES_RECEIVED(i), "slot " & to_string(i));
+          xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_WORDS_2_AXES_RECEIVED(i), "frame " & to_string(i));
         end if;
       end loop;
       for i in C_WORDS_2_AXES'range loop
-        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_WORDS_2_AXES(i), "slot " & to_string(i));
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_WORDS_2_AXES(i), "frame " & to_string(i));
       end loop;
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("link A");
       for i in C_WORDS_2_AXES'range loop
         if i mod 2 = 0 then
-          fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(i), v_result, "slot " & to_string(i));
-          check_words(v_result, C_WORDS_2_AXES_RECEIVED(i), "link A, slot " & to_string(i));
+          fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(i), v_result, "frame " & to_string(i));
+          check_words(v_result, C_WORDS_2_AXES_RECEIVED(i), "link A, frame " & to_string(i));
         end if;
       end loop;
 
       log(ID_LOG_HDR, "Link B, 3 axes", C_SCOPE);
-      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_B, "slot 0");
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_B, "frame 0");
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_B);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(1), "slot 1");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(1), "frame 1");
       for i in C_WORDS_3_AXES'range loop
-        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(i), "slot " & to_string(i));
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(i), "frame " & to_string(i));
       end loop;
       await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
       check_alerts("link B");
-      fetch_result(XY2_VVCT, C_SCAN_HEAD_B, v_cmd_idx(0), v_result, "slot 0");
-      check_words(v_result, C_WORDS_3_AXES(0), "link B, slot 0");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_B, v_cmd_idx(0), v_result, "frame 0");
+      check_words(v_result, C_WORDS_3_AXES(0), "link B, frame 0");
 
       log(ID_LOG_HDR, "A mismatch in expect raises its alert", C_SCOPE);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(0), "slot 1 expected, slot 0 sent");
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(1), "slot 1");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(0), "frame 1 expected, frame 0 sent");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(1), "frame 1");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
       check_alerts("expect mismatch");
 
       log(ID_LOG_HDR, "Expect passes max_receptions and its own timeout to the BFM", C_SCOPE);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(1), "slot 1 after skipping slot 0", max_receptions => 2);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_WORDS_3_AXES(1), "frame 1 after skipping frame 0", max_receptions => 2);
       for i in C_WORDS_3_AXES'range loop
-        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(i), "slot " & to_string(i));
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(i), "frame " & to_string(i));
       end loop;
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
       check_alerts("max_receptions");
       v_rise := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       -- link C, where nothing is sent; links A and B stream
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_SLOT_A, "no slot sent", timeout => 10 us);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_FRAME_A, "no frame sent", timeout => 10 us);
       await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
       check_alerts("own timeout");
       check_value(now - v_rise, 10 us, ERROR, "expect ended at its own timeout", C_SCOPE);
@@ -472,11 +528,11 @@ begin
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       check_alerts("receive on a controller");
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      xy2_scan_head_expect(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "expect on a controller");
+      xy2_scan_head_expect(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "expect on a controller");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       check_alerts("expect on a controller");
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      xy2_controller_transmit(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "transmit on a scan head");
+      xy2_controller_transmit(XY2_VVCT, C_SCAN_HEAD_A, C_FRAME_A, "transmit on a scan head");
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("transmit on a scan head");
 
@@ -497,15 +553,15 @@ begin
       increment_expected_alerts_and_stop_limit(TB_ERROR, 2);
       xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "receive after status_enabled was changed");
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "transmit after num_axes was changed");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "transmit after num_axes was changed");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("num_axes and status_enabled changed");
       check_value(shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.num_axes, 2, ERROR, "num_axes back to GC_NUM_AXES", C_SCOPE);
       check_value(shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.status_enabled, true, ERROR,
                   "status_enabled back to GC_STATUS_ENABLED", C_SCOPE);
-      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "slot with 2 axes");
-      check_words(v_result, C_SLOT_A, "the slot was sent and received with 2 axes");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "frame with 2 axes");
+      check_words(v_result, C_FRAME_A, "the frame was sent and received with 2 axes");
 
       log(ID_LOG_HDR, "insert_delay with a number of cycles uses clock_period and needs it > 0 ns", C_SCOPE);
       -- a period other than the default, so the configured value is the one that counts
@@ -525,50 +581,50 @@ begin
 
     --============================================================================================================================
     elsif GC_TESTCASE = "continuous_stream" then
-      log(ID_LOG_HDR, "Link A: SYNC low until every axis has sent a position word; rejected slots and raw words do not count",
+      log(ID_LOG_HDR, "Link A: SYNC low until every axis has sent a position word; rejected frames and raw words do not count",
           C_SCOPE);
       -- the scan heads receive across these gaps on purpose
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := NO_ALERT;
       shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.gap_severity := NO_ALERT;
-      wait for 3 * C_SLOT_TIME;         -- no command yet
+      wait for 3 * C_FRAME_TIME;         -- no command yet
       check_value(num_frames_a, 0, ERROR, "no frame without a command", C_SCOPE);
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, xy2_axis_words(C_PATH(0)(AXIS_X), C_XY2_NO_WORD),
                               "NO_WORD on Y: rejected");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      check_alerts("rejected slot");
+      check_alerts("rejected frame");
       v_issue := now;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A,
                               xy2_axis_words(xy2_raw(b"000_1100110011001100_1"), C_PATH(0)(AXIS_Y)),
                               "raw word on X, position on Y");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      check_value(num_frames_a, 1, ERROR, "await_completion returned after the slot", C_SCOPE);
+      check_value(num_frames_a, 1, ERROR, "await_completion returned after the frame", C_SCOPE);
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
       check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue <= C_CLOCK_PERIOD, ERROR,
-                  "before the stream has started, a slot starts at the next rising SENDCK edge", C_SCOPE);
-      wait for 2 * C_SLOT_TIME;
-      check_value(num_frames_a, v_first + 1, ERROR, "no repeat slot: X has sent no position word yet", C_SCOPE);
+                  "before the stream has started, a frame starts at the next rising SENDCK edge", C_SCOPE);
+      wait for 2 * C_FRAME_TIME;
+      check_value(num_frames_a, v_first + 1, ERROR, "no repeat frame: X has sent no position word yet", C_SCOPE);
       -- the raw word on X ends with a '1'
       check_value(link_a.channel_x, '0', ERROR, "CHANNEL_X '0' in the gap", C_SCOPE);
       check_value(link_a.channel_y, '0', ERROR, "CHANNEL_Y '0' in the gap", C_SCOPE);
 
-      log(ID_LOG_HDR, "Link A: the stream starts after a slot with a command word; commands are not repeated", C_SCOPE);
-      -- the repeat slot carries X from the second slot and Y from the first
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(0), "first repeat slot, after the slot with the command",
+      log(ID_LOG_HDR, "Link A: the stream starts after a frame with a command word; commands are not repeated", C_SCOPE);
+      -- the repeat frame carries X from the second frame and Y from the first
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(0), "first repeat frame, after the frame with the command",
                            max_receptions => 2);
       v_issue := now;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A,
                               xy2_axis_words(C_PATH(0)(AXIS_X), xy2_command(code => x"5A", param => x"A5")),
                               "position on X, command on Y");
       await_frame_from(frames_a, num_frames_a, v_issue, v_idx);
-      check_value(v_idx, v_first + 1, ERROR, "the second slot is the next frame", C_SCOPE);
-      check_value(frame(frames_a, num_frames_a, v_idx).gap_bits > 1, ERROR, "SYNC low between the two slots", C_SCOPE);
+      check_value(v_idx, v_first + 1, ERROR, "the second frame is the next frame", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx).gap_bits > 1, ERROR, "SYNC low between the two frames", C_SCOPE);
       await_frame(num_frames_a, v_idx + 1);
-      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat frame back to back", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X), frame(frames_a, num_frames_a, v_idx).bits(AXIS_X),
-                  MATCH_EXACT, ERROR, "repeat slot: X carries the position of the second slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "repeat frame: X carries the position of the second frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y), frame(frames_a, num_frames_a, v_first).bits(AXIS_Y),
-                  MATCH_EXACT, ERROR, "repeat slot: Y carries the position of the first slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "repeat frame: Y carries the position of the first frame", C_SCOPE);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("stream start on link A");
 
@@ -576,35 +632,35 @@ begin
       v_issue := now;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(0), "command on Y");
       await_frame_from(frames_b, num_frames_b, v_issue, v_first);
-      wait for 2 * C_SLOT_TIME;
-      check_value(num_frames_b, v_first + 1, ERROR, "no repeat slot: Y has sent only a command word", C_SCOPE);
-      -- the repeat slot carries X and Y from the second slot and Z from the first
+      wait for 2 * C_FRAME_TIME;
+      check_value(num_frames_b, v_first + 1, ERROR, "no repeat frame: Y has sent only a command word", C_SCOPE);
+      -- the repeat frame carries X and Y from the second frame and Z from the first
       xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B,
                            xy2_axis_words(C_WORDS_3_AXES(1)(AXIS_X), C_WORDS_3_AXES(1)(AXIS_Y), C_WORDS_3_AXES(0)(AXIS_Z)),
-                           "first repeat slot", max_receptions => 2);
+                           "first repeat frame", max_receptions => 2);
       v_issue := now;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_WORDS_3_AXES(1), "command on Z");
       await_frame_from(frames_b, num_frames_b, v_issue, v_idx);
       await_frame(num_frames_b, v_idx + 1);
-      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat frame back to back", C_SCOPE);
       for axis in AXIS_X to AXIS_Y loop
         check_value(frame(frames_b, num_frames_b, v_idx + 1).bits(axis), frame(frames_b, num_frames_b, v_idx).bits(axis),
-                    MATCH_EXACT, ERROR, "repeat slot: " & to_string(axis) & " from the second slot", C_SCOPE);
+                    MATCH_EXACT, ERROR, "repeat frame: " & to_string(axis) & " from the second frame", C_SCOPE);
       end loop;
       check_value(frame(frames_b, num_frames_b, v_idx + 1).bits(AXIS_Z), frame(frames_b, num_frames_b, v_first).bits(AXIS_Z),
-                  MATCH_EXACT, ERROR, "repeat slot: Z from the first slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "repeat frame: Z from the first frame", C_SCOPE);
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
       check_alerts("stream start on link B");
       -- from here on the stream has no gaps
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := ERROR;
       shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.gap_severity := ERROR;
 
-      log(ID_LOG_HDR, "Link A: queued slots follow back to back; the first waits at most one slot", C_SCOPE);
+      log(ID_LOG_HDR, "Link A: queued frames follow back to back; the first waits at most one frame", C_SCOPE);
       await_sync_rise(link_a.sync, "link A");
-      wait for 7 * C_CLOCK_PERIOD;      -- in the middle of a repeat slot
+      wait for 7 * C_CLOCK_PERIOD;      -- in the middle of a repeat frame
       v_issue := now;
       v_idx   := num_frames_a;
-      -- every slot is expected in turn, so a repeat slot between them would be a mismatch
+      -- every frame is expected in turn, so a repeat frame between them would be a mismatch
       for i in C_PATH'range loop
         xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(i), "path " & to_string(i));
       end loop;
@@ -612,53 +668,53 @@ begin
         xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(i), "path " & to_string(i));
       end loop;
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      -- the repeat slot in progress and the queued slots
-      check_value(num_frames_a, v_idx + 1 + C_PATH'length, ERROR, "await_completion returned after the last queued slot", C_SCOPE);
+      -- the repeat frame in progress and the queued frames
+      check_value(num_frames_a, v_idx + 1 + C_PATH'length, ERROR, "await_completion returned after the last queued frame", C_SCOPE);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
-      check_alerts("queued slots received in order");
+      check_alerts("queued frames received in order");
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
-      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_SLOT_TIME, ERROR,
-                  "the first queued slot starts within one slot", C_SCOPE);
-      -- the frame after the last queued slot is a repeat slot, which starts where the last parity bit ends
+      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_FRAME_TIME, ERROR,
+                  "the first queued frame starts within one frame", C_SCOPE);
+      -- the frame after the last queued frame is a repeat frame, which starts where the last parity bit ends
       await_frame(num_frames_a, v_first + C_PATH'length);
       for i in 0 to C_PATH'length loop
         check_value(frame(frames_a, num_frames_a, v_first + i).gap_bits, 0, ERROR, "frame " & to_string(i) & " back to back", C_SCOPE);
       end loop;
       check_value(frame(frames_a, num_frames_a, v_first + C_PATH'length).sync_rise_time -
-                  frame(frames_a, num_frames_a, v_first).sync_rise_time, C_PATH'length * C_SLOT_TIME, ERROR,
-                  "the queued slots take one slot time each", C_SCOPE);
+                  frame(frames_a, num_frames_a, v_first).sync_rise_time, C_PATH'length * C_FRAME_TIME, ERROR,
+                  "the queued frames take one frame time each", C_SCOPE);
 
-      log(ID_LOG_HDR, "Link A: insert_delay holds the positions with repeat slots", C_SCOPE);
-      -- The delay starts where the slot before it returns, half a bit period before the slot ends. A delay of whole
-      -- slots ends there again, half a bit period before a slot boundary; a quarter bit period more ends it in the low
-      -- phase before that boundary. Either way the next slot starts at that boundary.
-      wait for 7 * C_CLOCK_PERIOD;      -- not at a slot boundary
+      log(ID_LOG_HDR, "Link A: insert_delay holds the positions with repeat frames", C_SCOPE);
+      -- The delay starts where the frame before it returns, half a bit period before the frame ends. A delay of whole
+      -- frames ends there again, half a bit period before a frame boundary; a quarter bit period more ends it in the low
+      -- phase before that boundary. Either way the next frame starts at that boundary.
+      wait for 7 * C_CLOCK_PERIOD;      -- not at a frame boundary
       v_issue := now;
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "hold for five slots");
-      insert_delay(XY2_VVCT, C_CONTROLLER_A, 5 * C_SLOT_TIME + C_CLOCK_PERIOD / 4, "five slots");
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "hold for three slots");
-      -- three slots in cycles
-      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_XY2_WORD_LENGTH, "three slots");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "hold for five frames");
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 5 * C_FRAME_TIME + C_CLOCK_PERIOD / 4, "five frames");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "hold for three frames");
+      -- three frames in cycles
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_XY2_WORD_LENGTH, "three frames");
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "after the holds");
-      -- ends in the low phase before a slot boundary; the stream continues at that boundary, see below
-      insert_delay(XY2_VVCT, C_CONTROLLER_A, 2 * C_SLOT_TIME + C_CLOCK_PERIOD / 4, "delay as the last command");
-      await_completion(XY2_VVCT, C_CONTROLLER_A, 20 * C_SLOT_TIME);   -- 3 slots and 8 repeat slots, with margin
+      -- ends in the low phase before a frame boundary; the stream continues at that boundary, see below
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 2 * C_FRAME_TIME + C_CLOCK_PERIOD / 4, "delay as the last command");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, 20 * C_FRAME_TIME);   -- 3 frames and 8 repeat frames, with margin
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
       check_repeats(v_first, 5, "delay in time");
       check_repeats(v_first + 6, 3, "delay in cycles");
       check_alerts("insert_delay");
 
       log(ID_LOG_HDR, "Link A: await_completion returns while the stream continues", C_SCOPE);
-      -- the last slot of the previous step, its repeat slots, and two frames recorded after await_completion has
+      -- the last frame of the previous step, its repeat frames, and two frames recorded after await_completion has
       -- returned: the first of these starts where the last delay ended
-      v_first := v_first + (5 + 1) + (3 + 1);   -- the slot after the two holds
+      v_first := v_first + (5 + 1) + (3 + 1);   -- the frame after the two holds
       v_idx   := num_frames_a + 1;
       await_frame(num_frames_a, v_idx);
       for i in v_first + 1 to v_idx loop
         check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "frame " & to_string(i - v_first) &
-                    " after the last slot back to back", C_SCOPE);
+                    " after the last frame back to back", C_SCOPE);
         check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
-                    "frame " & to_string(i - v_first) & " after the last slot repeats it", C_SCOPE);
+                    "frame " & to_string(i - v_first) & " after the last frame repeats it", C_SCOPE);
       end loop;
     --============================================================================================================================
     elsif GC_TESTCASE = "error_injection" then
@@ -668,41 +724,41 @@ begin
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
 
-      log(ID_LOG_HDR, "Link A: P inverted on Y; set, transmit and set back injects into exactly that slot", C_SCOPE);
-      -- the expect skips the slot before the injected one; the injected slot matches, with a parity-error alert
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "slot with P inverted on Y", max_receptions => 3);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "repeat slot after it");
-      -- queued behind another slot, so the configuration has been set back long before the command executes
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot before the injected one");
+      log(ID_LOG_HDR, "Link A: P inverted on Y; set, transmit and set back injects into exactly that frame", C_SCOPE);
+      -- the expect skips the frame before the injected one; the injected frame matches, with a parity-error alert
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "frame with P inverted on Y", max_receptions => 3);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "repeat frame after it");
+      -- queued behind another frame, so the configuration has been set back long before the command executes
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "frame before the injected one");
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_Y).invert_parity := true;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "P inverted on Y");
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
       increment_expected_alerts_and_stop_limit(ERROR, 1);   -- parity error on Y only
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      v_idx := num_frames_a - 1;        -- the injected slot
+      v_idx := num_frames_a - 1;        -- the injected frame
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("P inverted on Y");
-      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_idx + 1).gap_bits, 0, ERROR, "repeat frame back to back", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X), frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X),
-                  MATCH_EXACT, ERROR, "X as in the repeat slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "X as in the repeat frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y)(C_MAX_RECORDED_BITS - 1 downto 1),
                   frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y)(C_MAX_RECORDED_BITS - 1 downto 1),
-                  MATCH_EXACT, ERROR, "Y: bits 19..1 as in the repeat slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "Y: bits 19..1 as in the repeat frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y)(0) /= frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y)(0),
-                  ERROR, "Y: P inverted, and correct in the repeat slot", C_SCOPE);
+                  ERROR, "Y: P inverted, and correct in the repeat frame", C_SCOPE);
 
-      log(ID_LOG_HDR, "Link A: type bits 010 on X; repeat slots stay correct while the setting is kept", C_SCOPE);
-      -- the injected slot is an undefined type and does not match; the repeat slot after it does
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "repeat slot after the injected one", max_receptions => 3);
+      log(ID_LOG_HDR, "Link A: type bits 010 on X; repeat frames stay correct while the setting is kept", C_SCOPE);
+      -- the injected frame is an undefined type and does not match; the repeat frame after it does
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_FRAME_A, "repeat frame after the injected one", max_receptions => 3);
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).replace_type_bits := true;
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).type_bits         := "010";
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "type bits 010 on X");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "type bits 010 on X");
       increment_expected_alerts_and_stop_limit(ERROR, 1);   -- undefined type on X
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       v_idx := num_frames_a - 1;
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("type bits on X");
-      -- three repeat slots with the setting still in the configuration
+      -- three repeat frames with the setting still in the configuration
       await_frame(num_frames_a, v_idx + 3);
       shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X)(19 downto 17), std_ulogic_vector'("010"), MATCH_EXACT, ERROR,
@@ -710,21 +766,21 @@ begin
       -- 001 replaced by 010 keeps the number of ones, so P is unchanged too
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_X)(16 downto 0),
                   frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_X)(16 downto 0),
-                  MATCH_EXACT, ERROR, "X: bits 16..0 as in the repeat slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "X: bits 16..0 as in the repeat frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_idx).bits(AXIS_Y), frame(frames_a, num_frames_a, v_idx + 1).bits(AXIS_Y),
-                  MATCH_EXACT, ERROR, "Y as in the repeat slot", C_SCOPE);
+                  MATCH_EXACT, ERROR, "Y as in the repeat frame", C_SCOPE);
       for i in v_idx + 1 to v_idx + 3 loop
-        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat slot " & to_string(i - v_idx) &
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat frame " & to_string(i - v_idx) &
                     " back to back", C_SCOPE);
         check_value(frame(frames_a, num_frames_a, i).bits(AXIS_X)(19 downto 17), std_ulogic_vector'("001"), MATCH_EXACT, ERROR,
-                    "repeat slot " & to_string(i - v_idx) & ": X with the type bits of a 16-bit position", C_SCOPE);
+                    "repeat frame " & to_string(i - v_idx) & ": X with the type bits of a 16-bit position", C_SCOPE);
         check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_idx + 1).bits, ERROR,
-                    "repeat slot " & to_string(i - v_idx) & " repeats the words", C_SCOPE);
+                    "repeat frame " & to_string(i - v_idx) & " repeats the words", C_SCOPE);
       end loop;
 
       log(ID_LOG_HDR, "Link B, 3 axes: SYNC high for 21 bit periods", C_SCOPE);
-      -- the injected slot has a framing error and does not match; the repeat slot after it does
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_PATH_3_AXES(1), "repeat slot after the injected one", max_receptions => 3);
+      -- the injected frame has a framing error and does not match; the repeat frame after it does
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_B, C_PATH_3_AXES(1), "repeat frame after the injected one", max_receptions => 3);
       shared_xy2_vvc_config(C_CONTROLLER_B).bfm_config.error_injection.sync_high_bit_periods := 21;
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_B, C_PATH_3_AXES(1), "SYNC high for 21 bit periods");
       shared_xy2_vvc_config(C_CONTROLLER_B).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
@@ -734,14 +790,14 @@ begin
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
       check_alerts("SYNC high for 21 bit periods");
       check_value(frame(frames_b, num_frames_b, v_idx).sync_high_bits, 21, ERROR, "SYNC high for 21 bit periods", C_SCOPE);
-      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat slot back to back", C_SCOPE);
+      check_value(frame(frames_b, num_frames_b, v_idx + 1).gap_bits, 0, ERROR, "repeat frame back to back", C_SCOPE);
       check_value(frame(frames_b, num_frames_b, v_idx + 1).sync_high_bits, C_XY2_SYNC_HIGH_BIT_PERIODS, ERROR,
-                  "repeat slot correctly framed", C_SCOPE);
+                  "repeat frame correctly framed", C_SCOPE);
       -- 22 bits: the word from bit 19 down, then two '0' bits
       for axis in t_xy2_axis loop
         check_value(frame(frames_b, num_frames_b, v_idx).bits(axis)(21 downto 2),
                     frame(frames_b, num_frames_b, v_idx + 1).bits(axis)(19 downto 0),
-                    MATCH_EXACT, ERROR, to_string(axis) & ": the word of the repeat slot", C_SCOPE);
+                    MATCH_EXACT, ERROR, to_string(axis) & ": the word of the repeat frame", C_SCOPE);
         check_value(frame(frames_b, num_frames_b, v_idx).bits(axis)(1 downto 0), std_ulogic_vector'("00"), MATCH_EXACT, ERROR,
                     to_string(axis) & ": '0' after bit 0", C_SCOPE);
       end loop;
@@ -755,7 +811,7 @@ begin
       await_completion(XY2_VVCT, C_CONTROLLER_B, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
       check_alerts("multicast with error injection set");
-      -- sent without the inverted P: the repeat slot after it carries the same bits
+      -- sent without the inverted P: the repeat frame after it carries the same bits
       await_frame(num_frames_a, v_idx + 1);
       check_value(frame(frames_a, num_frames_a, v_idx).bits = frame(frames_a, num_frames_a, v_idx + 1).bits, ERROR,
                   "multicast sent without error injection", C_SCOPE);
@@ -771,13 +827,13 @@ begin
     elsif GC_TESTCASE = "insert_gap" then
       log(ID_LOG_HDR, "Link A: transmit, gap of 5 bit periods, transmit", C_SCOPE);
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "start of the stream");
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot before the gap");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "frame before the gap");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      v_first := num_frames_a - 1;      -- the slot before the gap
-      -- issued at the end of that slot, so the gap starts at the next rising SENDCK edge, after its parity bit
+      v_first := num_frames_a - 1;      -- the frame before the gap
+      -- issued at the end of that frame, so the gap starts at the next rising SENDCK edge, after its parity bit
       xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 5, "five bit periods");
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot after the gap");
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "slot after the gap");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "frame after the gap");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "frame after the gap");
       increment_expected_alerts_and_stop_limit(ERROR, 1);   -- the scan head's gap check, on by default
       wait until rising_edge(link_a.sendck);
       for i in 1 to 5 loop
@@ -791,33 +847,33 @@ begin
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("gap alert");
-      check_value(frame(frames_a, num_frames_a, v_first + 1).gap_bits, 5, ERROR, "five gap bits before the next slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first + 1).gap_bits, 5, ERROR, "five gap bits before the next frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_first + 1).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
-                  C_SLOT_TIME + 5 * C_CLOCK_PERIOD, ERROR, "the slot after the gap starts at a rising SENDCK edge", C_SCOPE);
+                  C_FRAME_TIME + 5 * C_CLOCK_PERIOD, ERROR, "the frame after the gap starts at a rising SENDCK edge", C_SCOPE);
       await_frame(num_frames_a, v_first + 2);
-      check_value(frame(frames_a, num_frames_a, v_first + 2).gap_bits, 0, ERROR, "repeat slot after it back to back", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first + 2).gap_bits, 0, ERROR, "repeat frame after it back to back", C_SCOPE);
 
-      log(ID_LOG_HDR, "Link A: a gap with no transmit after it continues with repeat slots; NO_ALERT switches the gap check off",
+      log(ID_LOG_HDR, "Link A: a gap with no transmit after it continues with repeat frames; NO_ALERT switches the gap check off",
           C_SCOPE);
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := NO_ALERT;
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "slot before the gap", max_receptions => 3);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_SLOT_A, "repeat slot after the gap");
-      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_SLOT_A, "slot before the gap");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_FRAME_A, "frame before the gap", max_receptions => 3);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_FRAME_A, "repeat frame after the gap");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_FRAME_A, "frame before the gap");
       -- three bit periods
       xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 3, "gap as the last command");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      v_first := num_frames_a - 1;      -- the slot before the gap
+      v_first := num_frames_a - 1;      -- the frame before the gap
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("no gap alert with NO_ALERT");
       await_frame(num_frames_a, v_first + 3);
       check_value(frame(frames_a, num_frames_a, v_first + 1).gap_bits, 3, ERROR, "three gap bits", C_SCOPE);
       for i in v_first + 1 to v_first + 3 loop
         check_value(frame(frames_a, num_frames_a, i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
-                    "frame " & to_string(i - v_first) & " after the slot repeats it", C_SCOPE);
+                    "frame " & to_string(i - v_first) & " after the frame repeats it", C_SCOPE);
       end loop;
       for i in v_first + 2 to v_first + 3 loop
         check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "frame " & to_string(i - v_first) &
-                    " after the slot back to back", C_SCOPE);
+                    " after the frame back to back", C_SCOPE);
       end loop;
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.gap_severity := ERROR;
 
@@ -830,7 +886,7 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "status_commands" then
       log(ID_LOG_HDR, "Status lines of the axes in use '0' before the first frame", C_SCOPE);
-      wait for C_SLOT_TIME;             -- the clock runs, no frame yet
+      wait for C_FRAME_TIME;             -- the clock runs, no frame yet
       check_value(link_a.x_stat, '0', MATCH_EXACT, ERROR, "link A: X_STAT '0'", C_SCOPE);
       check_value(link_a.y_stat, '0', MATCH_EXACT, ERROR, "link A: Y_STAT '0'", C_SCOPE);
       check_value(link_a.z_stat, 'Z', MATCH_EXACT, ERROR, "link A: Z_STAT not driven with 2 axes", C_SCOPE);
@@ -847,7 +903,7 @@ begin
       log(ID_LOG_HDR, "Link B, 3 axes: a second transmit-status waits for the frame of the first; timeout and terminate", C_SCOPE);
       -- link B sends no frames yet
       shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.default_status := C_STATUS_3_AXES_DEFAULT;
-      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.timeout        := 10 us;  -- one slot, short for the test
+      shared_xy2_vvc_config(C_SCAN_HEAD_B).bfm_config.timeout        := 10 us;  -- one frame, short for the test
       v_start := now;
       xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_B, C_STATUS_3_AXES, "armed for the first frame");
       await_completion(XY2_VVCT, C_SCAN_HEAD_B, C_AWAIT_TIMEOUT);
@@ -879,18 +935,18 @@ begin
       log(ID_LOG_HDR, "Link A: the default status in every frame", C_SCOPE);
       xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "start of the stream");
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
-      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat slot");
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat frame");
       v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
-      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first slot");
-      check_words(v_result, C_STATUS_DEFAULT, "default status of the first slot");
-      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "repeat slot");
-      check_words(v_result, C_STATUS_DEFAULT, "default status of a repeat slot");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first frame");
+      check_words(v_result, C_STATUS_DEFAULT, "default status of the first frame");
+      fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "repeat frame");
+      check_words(v_result, C_STATUS_DEFAULT, "default status of a repeat frame");
       check_alerts("default status");
 
       log(ID_LOG_HDR, "Link A: two transmit-status go out in consecutive frames; status commands and transmits stay back to back",
           C_SCOPE);
-      -- in the middle of a repeat slot, so the next frame is the first queued slot
+      -- in the middle of a repeat frame, so the next frame is the first queued frame
       await_sync_rise(link_a.sync, "link A");
       wait for 7 * C_CLOCK_PERIOD;
       v_issue := now;
@@ -898,49 +954,49 @@ begin
       xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_2, "second status");
       -- starts in the frame of the first status, so it receives the frame that carries the second; the status lines
       -- are p_status's alone
-      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "slot with the second status");
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "frame with the second status");
       v_cmd_idx(3) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
-      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot with the first status");
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "frame with the first status");
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
-      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "slot with the second status");
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "frame with the second status");
       v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
-      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat slot with the default status");
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "repeat frame with the default status");
       v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(3), "transmit after the status commands");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
       check_alerts("consecutive status commands");
       fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first status");
-      check_words(v_result, C_STATUS_1, "the first status in the first queued slot");
+      check_words(v_result, C_STATUS_1, "the first status in the first queued frame");
       fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "second status");
-      check_words(v_result, C_STATUS_2, "the second status in the next slot");
+      check_words(v_result, C_STATUS_2, "the second status in the next frame");
       fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(2), v_result, "default status");
       check_words(v_result, C_STATUS_DEFAULT, "the default status again after them");
       fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(3), v_result, "receive during the second status");
-      check_words(v_result, C_PATH(2), "the scan head receives the slot with the second status");
-      -- the three status slots and the transmit, then a repeat slot
+      check_words(v_result, C_PATH(2), "the scan head receives the frame with the second status");
+      -- the three status frames and the transmit, then a repeat frame
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
       await_frame(num_frames_a, v_first + 4);
-      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_SLOT_TIME, ERROR,
-                  "the first queued slot starts within one slot", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first).sync_rise_time - v_issue < C_FRAME_TIME, ERROR,
+                  "the first queued frame starts within one frame", C_SCOPE);
       for i in 1 to 4 loop
         check_value(frame(frames_a, num_frames_a, v_first + i).gap_bits, 0, ERROR, "frame " & to_string(i) & " back to back",
                     C_SCOPE);
         check_value(frame(frames_a, num_frames_a, v_first + i).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
-                    i * C_SLOT_TIME, ERROR, "frame " & to_string(i) & " one slot time after the one before", C_SCOPE);
+                    i * C_FRAME_TIME, ERROR, "frame " & to_string(i) & " one frame time after the one before", C_SCOPE);
       end loop;
-      -- the repeat slot of receive-status carries the second slot's words, the transmit after it other words
+      -- the repeat frame of receive-status carries the second frame's words, the transmit after it other words
       check_value(frame(frames_a, num_frames_a, v_first + 2).bits = frame(frames_a, num_frames_a, v_first + 1).bits, ERROR,
-                  "receive-status sends a repeat slot", C_SCOPE);
+                  "receive-status sends a repeat frame", C_SCOPE);
       check_value(frame(frames_a, num_frames_a, v_first + 3).bits /= frame(frames_a, num_frames_a, v_first + 2).bits, ERROR,
                   "the transmit follows the receive-status directly", C_SCOPE);
 
-      log(ID_LOG_HDR, "Link A: a delay after a status command holds the positions with repeat slots, without a gap", C_SCOPE);
+      log(ID_LOG_HDR, "Link A: a delay after a status command holds the positions with repeat frames, without a gap", C_SCOPE);
       v_issue := now;
       xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "status command before a delay");
-      -- starts at the slot boundary where the status command completes, ends half a bit period before the third
+      -- starts at the frame boundary where the status command completes, ends half a bit period before the third
       -- boundary after it
-      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_SLOT_TIME - C_CLOCK_PERIOD / 2, "three slots");
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_FRAME_TIME - C_CLOCK_PERIOD / 2, "three frames");
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "after the delay");
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_frame_from(frames_a, num_frames_a, v_issue, v_first);
@@ -958,11 +1014,11 @@ begin
       log(ID_LOG_HDR, "Link A: an invalid default status raises TB_ERROR once until it changes", C_SCOPE);
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status(AXIS_Y) := xy2_position_16(x"0001");
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      wait for 3 * C_SLOT_TIME;
+      wait for 3 * C_FRAME_TIME;
       check_alerts("invalid default status, reported once");
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status(AXIS_X) := xy2_command(code => x"01", param => x"02");
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      wait for 3 * C_SLOT_TIME;
+      wait for 3 * C_FRAME_TIME;
       check_alerts("another invalid default status");
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
       xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "valid default status again");
@@ -996,7 +1052,7 @@ begin
       check_alerts("transmit-and-receive-status with an injected SYNC length");
       await_frame(num_frames_a, v_idx + 2);
       for i in v_idx + 1 to v_idx + 2 loop
-        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat slots continue back to back", C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, i).gap_bits, 0, ERROR, "repeat frames continue back to back", C_SCOPE);
         check_value(frame(frames_a, num_frames_a, i).sync_high_bits, C_XY2_SYNC_HIGH_BIT_PERIODS, ERROR,
                     "nothing sent with the injected SYNC length", C_SCOPE);
       end loop;
@@ -1004,7 +1060,7 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "status_disabled" then
       log(ID_LOG_HDR, "Link C: status commands raise TB_ERROR; the status lines stay undriven", C_SCOPE);
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "first slot");
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "first frame");
       xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_C, C_PATH(0), "start of the stream");
       await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
       increment_expected_alerts_and_stop_limit(TB_ERROR, 3);
@@ -1014,8 +1070,8 @@ begin
       await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
       check_alerts("status commands with status disabled");
-      -- nothing was sent: the scan head still receives repeat slots of the first slot
-      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "repeat slot");
+      -- nothing was sent: the scan head still receives repeat frames of the first frame
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "repeat frame");
       await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
       for i in 1 to 3 loop
         wait until falling_edge(link_c.sendck);
@@ -1025,7 +1081,7 @@ begin
       end loop;
       check_alerts("link C");
 
-      log(ID_LOG_HDR, "Link A: the passive scan head 3 receives the same slots as scan head 2 and drives nothing", C_SCOPE);
+      log(ID_LOG_HDR, "Link A: the passive scan head 3 receives the same frames as scan head 2 and drives nothing", C_SCOPE);
       -- status with ones and zeros: a second driver on a status line would turn bits into 'X'
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
       check_value(link_a.z_stat, 'Z', MATCH_EXACT, ERROR, "link A: Z_STAT not driven with 2 axes", C_SCOPE);
@@ -1033,7 +1089,7 @@ begin
       v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
       xy2_scan_head_receive(XY2_VVCT, C_OBSERVER_A, "passive scan head 3");
       v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_OBSERVER_A);
-      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "slot for both scan heads");
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "frame for both scan heads");
       v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
       await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
       await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
@@ -1064,34 +1120,369 @@ begin
           minimum(C_XY2_BFM_CONFIG_DEFAULT.hold_time, v_period / 2);
         shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status   := C_STATUS_DEFAULT;
         -- let the clock and the stream run at the new period before the scan head measures it; then start in the
-        -- middle of a slot, so the first queued slot is the next frame
+        -- middle of a frame, so the first queued frame is the next frame
         wait until rising_edge(link_a.sendck);
-        wait for 2 * C_SLOT_TIME;
+        wait for 2 * C_FRAME_TIME;
         if rate > 1 then
           await_sync_rise(link_a.sync, "link A");
           wait for 7 * v_period;
         end if;
         v_issue := now;
-        -- the status before the expects: they occupy the scan head's queue until their slots have been received
-        xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "status of the first slot");
-        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "first slot", max_receptions => 3);
-        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "second slot");
-        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "first slot");
+        -- the status before the expects: they occupy the scan head's queue until their frames have been received
+        xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "status of the first frame");
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "first frame", max_receptions => 3);
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "second frame");
+        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "first frame");
         v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
-        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "second slot");
+        xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "second frame");
         v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
         await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
         await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
         check_alerts("link A at " & to_string(v_period, ns));
-        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first slot");
-        check_words(v_result, C_STATUS_1, "status of the first slot at " & to_string(v_period, ns));
-        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "second slot");
-        check_words(v_result, C_STATUS_DEFAULT, "status of the second slot at " & to_string(v_period, ns));
+        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(0), v_result, "first frame");
+        check_words(v_result, C_STATUS_1, "status of the first frame at " & to_string(v_period, ns));
+        fetch_result(XY2_VVCT, C_CONTROLLER_A, v_cmd_idx(1), v_result, "second frame");
+        check_words(v_result, C_STATUS_DEFAULT, "status of the second frame at " & to_string(v_period, ns));
         await_frame_from(frames_a, num_frames_a, v_issue, v_first);
         await_frame(num_frames_a, v_first + 1);
         check_value(frame(frames_a, num_frames_a, v_first + 1).sync_rise_time - frame(frames_a, num_frames_a, v_first).sync_rise_time,
-                    C_XY2_WORD_LENGTH * v_period, ERROR, "one slot time at " & to_string(v_period, ns), C_SCOPE);
+                    C_XY2_WORD_LENGTH * v_period, ERROR, "one frame time at " & to_string(v_period, ns), C_SCOPE);
       end loop;
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "stream_reception" then
+      log(ID_LOG_HDR, "Link A: expect with max_receptions = 0 skips the repeat frames between the positions", C_SCOPE);
+      for i in C_PATH'range loop
+        xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(i), "position " & to_string(i), max_receptions => 0);
+      end loop;
+      for i in C_PATH'range loop
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(i), "position " & to_string(i));
+        insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_FRAME_TIME, "held by repeat frames");
+      end loop;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, 2 * C_AWAIT_TIMEOUT);  -- 16 frames
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("expect over the distinct positions");
+
+      log(ID_LOG_HDR, "Link A: receive with skip_unchanged_frames returns each position once; expect does not change the reference",
+          C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).skip_unchanged_frames := true;
+      -- in the middle of a repeat frame, so the next frame is the first queued frame
+      await_sync_rise(link_a.sync, "link A");
+      wait for 7 * C_CLOCK_PERIOD;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "first receive, no reference");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(1), "second position", max_receptions => 0);
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "reference still the first position");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "skips the repeat frames of the second position");
+      v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      for i in 0 to 2 loop
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(i), "position " & to_string(i));
+        insert_delay(XY2_VVCT, C_CONTROLLER_A, 3 * C_FRAME_TIME, "held by repeat frames");
+      end loop;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, 2 * C_AWAIT_TIMEOUT);  -- 12 frames
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("receive with skip_unchanged_frames");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "first receive");
+      check_words(v_result, C_PATH(0), "the first receive returns the next frame");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(1), v_result, "receive after the expect");
+      check_words(v_result, C_PATH(1), "a repeat frame of the second position differs from the reference");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(2), v_result, "third receive");
+      check_words(v_result, C_PATH(2), "the repeat frames of the second position are skipped");
+
+      log(ID_LOG_HDR, "Link A: a receive after the option was off for a command has no reference", C_SCOPE);
+      -- the stream repeats the third position
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).skip_unchanged_frames := false;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "option off");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).skip_unchanged_frames := true;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "option on again");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("option off for a command");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "option on again");
+      check_words(v_result, C_PATH(2), "a repeat frame, returned without a reference");
+
+      log(ID_LOG_HDR, "Link A: the skipped frames count against the timeout", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.timeout := 5 * C_FRAME_TIME;  -- shorter than the position is held
+      v_start := now;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "only repeat frames");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      increment_expected_alerts_and_stop_limit(ERROR, 1);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      -- a frame whose bit 19 was sampled before the timeout is completed first
+      check_value_in_range(now - v_start, 5 * C_FRAME_TIME, 6 * C_FRAME_TIME, ERROR, "timeout counted from the command start",
+                           C_SCOPE);
+      check_alerts("timeout while skipping");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "timed out");
+      check_value(v_result(AXIS_X).word = C_XY2_NO_WORD, ERROR, "nothing returned after the timeout", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.timeout := C_XY2_BFM_CONFIG_DEFAULT.timeout;
+
+      log(ID_LOG_HDR, "Link A: a receive started inside a frame returns the next frame", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).skip_unchanged_frames := false;
+      await_sync_rise(link_a.sync, "link A");
+      wait for 7 * C_CLOCK_PERIOD;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "started inside a repeat frame");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(3), "next frame");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("receive started inside a frame");
+      fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "started inside a repeat frame");
+      check_words(v_result, C_PATH(3), "the next frame, not the one in progress");
+
+      log(ID_LOG_HDR, "Link C, no frames before the first position: receive times out, also with skip_unchanged_frames", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_C).bfm_config.timeout := C_FRAME_TIME;  -- short for the test
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_C, "no frames");
+      shared_xy2_vvc_config(C_SCAN_HEAD_C).skip_unchanged_frames := true;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_C, "no frames, skip_unchanged_frames");
+      increment_expected_alerts_and_stop_limit(ERROR, 2);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      check_alerts("link C without frames");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "scoreboard" then
+      log(ID_LOG_HDR, "Link A: receive with TO_SB on scan head 2 and the passive scan head 3, each position once", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).skip_unchanged_frames := true;
+      shared_xy2_vvc_config(C_OBSERVER_A).skip_unchanged_frames  := true;
+      for i in C_PATH'range loop
+        xy2_vvc_sb.add_expected(C_SCAN_HEAD_A, C_PATH(i));
+        xy2_vvc_sb.add_expected(C_OBSERVER_A, C_PATH(i));
+        xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "position " & to_string(i), TO_SB);
+        xy2_scan_head_receive(XY2_VVCT, C_OBSERVER_A, "position " & to_string(i), TO_SB);
+      end loop;
+      for i in C_PATH'range loop
+        xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(i), "position " & to_string(i));
+        insert_delay(XY2_VVCT, C_CONTROLLER_A, 2 * C_FRAME_TIME, "held by repeat frames");
+      end loop;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, 2 * C_AWAIT_TIMEOUT);  -- 12 frames
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_OBSERVER_A, C_AWAIT_TIMEOUT);
+      check_alerts("receive with TO_SB");
+      for idx in C_SCAN_HEAD_A to C_OBSERVER_A loop
+        check_value(xy2_vvc_sb.get_match_count(idx), C_PATH'length, ERROR, "scan head " & to_string(idx) & ": matches", C_SCOPE);
+        check_value(xy2_vvc_sb.get_mismatch_count(idx), 0, ERROR, "scan head " & to_string(idx) & ": no mismatch", C_SCOPE);
+        check_value(xy2_vvc_sb.is_empty(idx), ERROR, "scan head " & to_string(idx) & ": nothing pending", C_SCOPE);
+      end loop;
+
+      log(ID_LOG_HDR, "Link A: controller status with TO_SB", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
+      xy2_vvc_sb.add_expected(C_CONTROLLER_A, C_STATUS_DEFAULT);
+      xy2_vvc_sb.add_expected(C_CONTROLLER_A, C_STATUS_DEFAULT);
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "transmit and receive status", TO_SB);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "receive status", TO_SB);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_alerts("controller status with TO_SB");
+      check_value(xy2_vvc_sb.get_match_count(C_CONTROLLER_A), 2, ERROR, "controller: both status matched", C_SCOPE);
+      check_value(xy2_vvc_sb.is_empty(C_CONTROLLER_A), ERROR, "controller: nothing pending", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: a mismatch is reported and counted by the scoreboard", C_SCOPE);
+      -- the stream repeats the first position; the reference of skip_unchanged_frames is the last one
+      xy2_vvc_sb.add_expected(C_SCAN_HEAD_A, C_PATH(3));
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "another position than expected", TO_SB);
+      increment_expected_alerts_and_stop_limit(ERROR, 1);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("scoreboard mismatch");
+      check_value(xy2_vvc_sb.get_mismatch_count(C_SCAN_HEAD_A), 1, ERROR, "scan head 2: one mismatch", C_SCOPE);
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "scan_head_checks" then
+      log(ID_LOG_HDR, "Link A: word-error and framing severities set in shared_xy2_vvc_config take effect", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.word_error_severity    := WARNING;
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.framing_error_severity := NOTE;
+      for i in 0 to 2 loop
+        xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "frame " & to_string(i));
+      end loop;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "correct frame");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).replace_type_bits := true;
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_X).type_bits         := "010"; -- undefined type
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "undefined type on X");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.sync_high_bit_periods := C_XY2_SYNC_HIGH_BIT_PERIODS + 2;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "SYNC two bit periods too long");
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      increment_expected_alerts(WARNING, 1);
+      increment_expected_alerts(NOTE, 1);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("word-error and framing severities");
+
+      log(ID_LOG_HDR, "Link C at another period: the period check with NO_ALERT, then with WARNING", C_SCOPE);
+      -- 20 % shorter than the period the scan head expects; data still changes half a period before the sampling edge
+      shared_xy2_vvc_config(C_CONTROLLER_C).bfm_config.clock_period    := 400 ns;
+      shared_xy2_vvc_config(C_CONTROLLER_C).bfm_config.clock_high_time := 200 ns;
+      shared_xy2_vvc_config(C_SCAN_HEAD_C).bfm_config.clock_period_severity := NO_ALERT;
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "period check off");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_C, C_PATH(0), "starts the stream on link C");
+      await_completion(XY2_VVCT, C_CONTROLLER_C, C_AWAIT_TIMEOUT);
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      check_alerts("period check off");
+      shared_xy2_vvc_config(C_SCAN_HEAD_C).bfm_config.clock_period_severity := WARNING;
+      v_count := get_alert_counter(WARNING);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_C, C_PATH(0), "period check with WARNING");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      -- one alert per period too short while the expect runs; their number depends on where in the frame it starts
+      check_value(get_alert_counter(WARNING) > v_count, ERROR, "period check with WARNING: alerts raised", C_SCOPE);
+      increment_expected_alerts(WARNING, get_alert_counter(WARNING) - v_count);
+      check_alerts("period check with WARNING");
+
+    --============================================================================================================================
+    elsif GC_TESTCASE = "framework_methods" then
+      log(ID_LOG_HDR, "Link A, controller: Transaction Info once per command, not for repeat frames", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.default_status := C_STATUS_DEFAULT;
+      v_first := num_transactions_controller_a;
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection.word(AXIS_Y).invert_parity := true;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "P inverted on Y");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      shared_xy2_vvc_config(C_CONTROLLER_A).bfm_config.error_injection := C_XY2_NO_ERROR_INJECTION;
+      xy2_controller_transmit_and_receive_status(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "transmit and receive status");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_receive_status(XY2_VVCT, C_CONTROLLER_A, "receive status");
+      v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 3, "gap");
+      v_cmd_idx(3) := get_last_received_cmd_idx(XY2_VVCT, C_CONTROLLER_A);
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      wait for 5 * C_FRAME_TIME;         -- repeat frames and default status frames only
+      -- IN_PROGRESS and COMPLETED per command
+      check_value(num_transactions_controller_a - v_first, 8, ERROR, "controller: two Transaction Info updates per command",
+                  C_SCOPE);
+      for i in 0 to 3 loop
+        check_transaction(transactions_controller_a(v_first + 2 * i), C_OPERATIONS_CONTROLLER(i), v_cmd_idx(i), IN_PROGRESS,
+                          "controller command " & to_string(i));
+        check_transaction(transactions_controller_a(v_first + 2 * i + 1), C_OPERATIONS_CONTROLLER(i), v_cmd_idx(i), COMPLETED,
+                          "controller command " & to_string(i));
+      end loop;
+      check_value(transactions_controller_a(v_first + 1).words = C_PATH(0), ERROR, "transmit: words sent", C_SCOPE);
+      check_value(transactions_controller_a(v_first + 1).error_injection.word(AXIS_Y).invert_parity, ERROR,
+                  "transmit: error injection as copied", C_SCOPE);
+      check_value(transactions_controller_a(v_first + 3).words = C_PATH(1), ERROR, "transmit and receive status: words sent",
+                  C_SCOPE);
+      check_value(transactions_controller_a(v_first + 3).status = C_STATUS_DEFAULT, ERROR,
+                  "transmit and receive status: status received", C_SCOPE);
+      check_value(transactions_controller_a(v_first + 3).error_injection = C_XY2_NO_ERROR_INJECTION, ERROR,
+                  "transmit and receive status: no error injection", C_SCOPE);
+      check_value(transactions_controller_a(v_first + 4).words = C_NO_WORDS, ERROR,
+                  "receive status: words not known before the repeat frame", C_SCOPE);
+      check_value(transactions_controller_a(v_first + 5).words = C_PATH(1), ERROR, "receive status: words of the repeat frame",
+                  C_SCOPE);
+      check_value(transactions_controller_a(v_first + 5).status = C_STATUS_DEFAULT, ERROR, "receive status: status received",
+                  C_SCOPE);
+      check_value(transactions_controller_a(v_first + 7).num_bit_periods, 3, ERROR, "insert gap: length", C_SCOPE);
+      check_alerts("controller Transaction Info");
+
+      log(ID_LOG_HDR, "Link A, scan head: Transaction Info once per command, not for default status frames", C_SCOPE);
+      v_first := num_transactions_scan_head_a;
+      -- in the middle of a repeat frame, so the next frame is the queued frame
+      await_sync_rise(link_a.sync, "link A");
+      wait for 7 * C_CLOCK_PERIOD;
+      xy2_scan_head_transmit_status(XY2_VVCT, C_SCAN_HEAD_A, C_STATUS_1, "status");
+      v_cmd_idx(0) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "receive");
+      v_cmd_idx(1) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_scan_head_expect(XY2_VVCT, C_SCAN_HEAD_A, C_PATH(2), "expect");
+      v_cmd_idx(2) := get_last_received_cmd_idx(XY2_VVCT, C_SCAN_HEAD_A);
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "frame for the scan head");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      wait for 5 * C_FRAME_TIME;         -- default status frames only
+      check_value(num_transactions_scan_head_a - v_first, 6, ERROR, "scan head: two Transaction Info updates per command",
+                  C_SCOPE);
+      for i in 0 to 2 loop
+        check_transaction(transactions_scan_head_a(v_first + 2 * i), C_OPERATIONS_SCAN_HEAD(i), v_cmd_idx(i), IN_PROGRESS,
+                          "scan-head command " & to_string(i));
+        check_transaction(transactions_scan_head_a(v_first + 2 * i + 1), C_OPERATIONS_SCAN_HEAD(i), v_cmd_idx(i), COMPLETED,
+                          "scan-head command " & to_string(i));
+      end loop;
+      check_value(transactions_scan_head_a(v_first + 1).status = C_STATUS_1, ERROR, "transmit status: status sent", C_SCOPE);
+      check_value(transactions_scan_head_a(v_first + 3).words = C_PATH(2), ERROR, "receive: words received", C_SCOPE);
+      check_value(transactions_scan_head_a(v_first + 3).status = C_NO_WORDS, ERROR, "receive: no status", C_SCOPE);
+      check_value(transactions_scan_head_a(v_first + 5).words_exp = C_PATH(2), ERROR, "expect: expected words", C_SCOPE);
+      check_alerts("scan-head Transaction Info");
+
+      log(ID_LOG_HDR, "terminate_current_command ends insert_delay", C_SCOPE);
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 10 * C_FRAME_TIME, "long delay");
+      v_start := now;
+      wait for C_FRAME_TIME;
+      terminate_current_command(XY2_VVCT, C_CONTROLLER_A, "end the delay");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      check_value(now - v_start < 2 * C_FRAME_TIME, ERROR, "delay ended by terminate", C_SCOPE);
+
+      log(ID_LOG_HDR, "terminate_current_command ends an insert-gap; the next frame follows", C_SCOPE);
+      v_issue := now;
+      xy2_controller_insert_gap(XY2_VVCT, C_CONTROLLER_A, 100, "long gap");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(3), "after the gap");
+      -- the gap starts at the next frame boundary, so it has run for 1 to 2 frames
+      wait for 2 * C_FRAME_TIME;
+      terminate_current_command(XY2_VVCT, C_CONTROLLER_A, "end the gap");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      check_value_in_range(frame(frames_a, num_frames_a, v_first).gap_bits, C_XY2_WORD_LENGTH, 2 * C_XY2_WORD_LENGTH + 1, ERROR,
+                           "gap ended by terminate", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link C: terminate_current_command ends a waiting receive, also with skip_unchanged_frames, without alert",
+          C_SCOPE);
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_C, "no frames");
+      wait for C_FRAME_TIME;
+      terminate_current_command(XY2_VVCT, C_SCAN_HEAD_C, "end the receive");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      shared_xy2_vvc_config(C_SCAN_HEAD_C).skip_unchanged_frames := true;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_C, "no frames, skip_unchanged_frames");
+      wait for C_FRAME_TIME;
+      terminate_current_command(XY2_VVCT, C_SCAN_HEAD_C, "end the receive");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_C, C_AWAIT_TIMEOUT);
+      check_alerts("terminated receive");
+
+      log(ID_LOG_HDR, "Link A: a frame that has started is completed when its command is terminated", C_SCOPE);
+      await_sync_rise(link_a.sync, "link A");
+      wait for 7 * C_CLOCK_PERIOD;
+      v_issue := now;
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(0), "terminated after it started");
+      await_sync_rise(link_a.sync, "link A");
+      wait for 5 * C_CLOCK_PERIOD;
+      terminate_current_command(XY2_VVCT, C_CONTROLLER_A, "during the frame");
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      await_frame(num_frames_a, v_first + 1);
+      check_value(frame(frames_a, num_frames_a, v_first).sync_high_bits, C_XY2_SYNC_HIGH_BIT_PERIODS, ERROR,
+                  "the frame is sent completely", C_SCOPE);
+      check_value(frame(frames_a, num_frames_a, v_first + 1).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
+                  "the repeat frame after it carries its words", C_SCOPE);
+
+      log(ID_LOG_HDR, "Link A: flush_command_queue removes the queued frames; the stream keeps repeating", C_SCOPE);
+      insert_delay(XY2_VVCT, C_CONTROLLER_A, 2 * C_FRAME_TIME, "delay while the frames are queued");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(1), "flushed");
+      xy2_controller_transmit(XY2_VVCT, C_CONTROLLER_A, C_PATH(2), "flushed");
+      flush_command_queue(XY2_VVCT, C_CONTROLLER_A, "flush the frames");
+      v_issue := now;
+      await_completion(XY2_VVCT, C_CONTROLLER_A, C_AWAIT_TIMEOUT);
+      await_frame_from(frames_a, num_frames_a, v_issue, v_first);
+      await_frame(num_frames_a, v_first + 4);
+      for i in 1 to 4 loop
+        check_value(frame(frames_a, num_frames_a, v_first + i).gap_bits, 0, ERROR, "frame " & to_string(i) & " back to back",
+                    C_SCOPE);
+        check_value(frame(frames_a, num_frames_a, v_first + i).bits = frame(frames_a, num_frames_a, v_first).bits, ERROR,
+                    "frame " & to_string(i) & " repeats the last frame sent", C_SCOPE);
+      end loop;
+
+      log(ID_LOG_HDR, "Multicast and broadcast framework methods", C_SCOPE);
+      v_start := now;
+      insert_delay(XY2_VVCT, ALL_INSTANCES, 2 * C_FRAME_TIME, "multicast delay");
+      await_completion(XY2_VVCT, ALL_INSTANCES, C_AWAIT_TIMEOUT, "multicast await");
+      check_value_in_range(now - v_start, 2 * C_FRAME_TIME, 2 * C_FRAME_TIME + C_CLOCK_PERIOD, ERROR,
+                           "multicast: every instance delayed", C_SCOPE);
+      -- await_completion(VVC_BROADCAST) is the old method without the VVC activity register, which no current VVC
+      -- supports; await_completion(XY2_VVCT, ALL_INSTANCES) is used instead.
+      v_start := now;
+      insert_delay(VVC_BROADCAST, 3 * C_FRAME_TIME, "broadcast delay");
+      await_completion(XY2_VVCT, ALL_INSTANCES, C_AWAIT_TIMEOUT, "await all instances");
+      check_value_in_range(now - v_start, 3 * C_FRAME_TIME, 3 * C_FRAME_TIME + C_CLOCK_PERIOD, ERROR,
+                           "broadcast: every instance delayed", C_SCOPE);
+      v_start := now;
+      insert_delay(VVC_BROADCAST, 10 * C_FRAME_TIME, "long broadcast delay");
+      insert_delay(VVC_BROADCAST, 10 * C_FRAME_TIME, "queued broadcast delay");
+      wait for C_FRAME_TIME;
+      terminate_all_commands(VVC_BROADCAST, "end all delays");
+      await_completion(XY2_VVCT, ALL_INSTANCES, C_AWAIT_TIMEOUT, "await all instances");
+      check_value(now - v_start < 2 * C_FRAME_TIME, ERROR, "broadcast: terminate_all_commands ended every delay", C_SCOPE);
+      check_alerts("multicast and broadcast");
 
     --============================================================================================================================
     else

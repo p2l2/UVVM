@@ -70,22 +70,24 @@ architecture behave of xy2_vvc is
   signal terminate_current_cmd              : t_flag_record;
   signal entry_num_in_vvc_activity_register : integer;
 
-  -- Controller role: slots and gaps the executor hands to p_stream, which starts them at the next slot boundary
+  -- Controller role: frames and gaps the executor hands to p_stream, which starts them at the next frame boundary
   type t_stream_request is record
     idx    : natural;           -- incremented with every request
     cmd    : t_vvc_cmd_record;  -- operation, words or gap length, and message
     config : t_xy2_bfm_config;  -- as read when the command executes, with the error injection of the command
   end record t_stream_request;
-  constant C_NO_STATUS : t_xy2_received_axis_words := (others => (word => C_XY2_NO_WORD, line_bits => (others => '0'), parity_error => false));
+  -- What a receive returns when no frame was received (timeout, terminate), and the status of a frame without status
+  constant C_NOTHING_RECEIVED : t_xy2_received_axis_words := (others => (word => C_XY2_NO_WORD, line_bits => (others => '0'), parity_error => false));
   type t_stream_ack is record
     idx    : natural;                    -- idx of the last request completed
-    status : t_xy2_received_axis_words;  -- status of a status slot
+    status : t_xy2_received_axis_words;  -- status of a status frame
+    words  : t_xy2_axis_words;           -- words of the repeat frame of a receive-status
     sent   : boolean;                    -- false if the request could not be sent
   end record t_stream_ack;
   signal stream_req : t_stream_request := (idx => 0, cmd => C_VVC_CMD_DEFAULT, config => C_XY2_BFM_CONFIG_DEFAULT);
-  signal stream_ack : t_stream_ack     := (idx => 0, status => C_NO_STATUS, sent => true);
+  signal stream_ack : t_stream_ack     := (idx => 0, status => C_NOTHING_RECEIVED, words => (others => C_XY2_NO_WORD), sent => true);
   -- idx of the last request at a time when the executor posts no further request in the current time step. A status
-  -- slot ends at the next slot boundary, and p_stream waits for this or the next request before it starts that slot.
+  -- frame ends at the next frame boundary, and p_stream waits for this or the next request before it starts that frame.
   signal stream_no_request : natural := 0;
 
   -- Scan-head role: status the executor hands to p_status for the next status frame
@@ -305,6 +307,74 @@ begin
     variable v_request_idx                            : natural;
     variable v_request_config                         : t_xy2_bfm_config;
     variable v_receive_config                         : t_xy2_bfm_config;
+    variable v_reference                              : t_xy2_received_axis_words := C_NOTHING_RECEIVED; -- frame of the last receive
+    variable v_has_reference                          : boolean := false; -- v_reference is used by skip_unchanged_frames
+
+    -- A receive that timed out or was terminated returns NO_WORD on every axis
+    function is_received(
+      constant words : t_xy2_received_axis_words
+    ) return boolean is
+    begin
+      return words(AXIS_X).word /= C_XY2_NO_WORD;
+    end function is_received;
+
+    function same_line_bits(
+      constant a : t_xy2_received_axis_words;
+      constant b : t_xy2_received_axis_words
+    ) return boolean is
+    begin
+      for axis in a'range loop
+        if a(axis).line_bits /= b(axis).line_bits then
+          return false;
+        end if;
+      end loop;
+      return true;
+    end function same_line_bits;
+
+    -- Receive with skip_unchanged_frames: receives frames until one differs from reference (if has_reference), all within
+    -- config.timeout from the call. Logs the returned frame once, with the number of frames skipped; one timeout alert.
+    procedure receive_new_frame(
+      variable words         : out t_xy2_received_axis_words;
+      constant reference     : in  t_xy2_received_axis_words;
+      constant has_reference : in  boolean;
+      constant msg           : in  string;
+      constant msg_id_panel  : in  t_msg_id_panel;
+      constant config        : in  t_xy2_bfm_config
+    ) is
+      constant C_PROC_CALL   : string := "xy2_scan_head_receive()";
+      constant C_DEADLINE    : time   := now + config.timeout;
+      variable v_config      : t_xy2_bfm_config := config;
+      variable v_words       : t_xy2_received_axis_words := C_NOTHING_RECEIVED;
+      variable v_num_skipped : natural := 0;
+    begin
+      v_config.id_for_bfm       := ID_NEVER;
+      v_config.timeout_severity := NO_ALERT;
+      loop
+        if config.timeout > 0 ns then
+          exit when now >= C_DEADLINE;
+          v_config.timeout := C_DEADLINE - now;
+        end if;
+        xy2_scan_head_receive(words          => v_words,
+                              msg            => msg,
+                              xy2_if         => xy2_vvc_if,
+                              terminate_loop => terminate_current_cmd.is_active,
+                              scope          => C_SCOPE,
+                              msg_id_panel   => msg_id_panel,
+                              config         => v_config);
+        exit when not is_received(v_words) or not has_reference or not same_line_bits(v_words, reference);
+        v_num_skipped            := v_num_skipped + 1;
+        v_config.id_for_bfm_wait := ID_NEVER;
+      end loop;
+      words := v_words;
+      if is_received(v_words) then
+        log(config.id_for_bfm, C_PROC_CALL & "=> " & to_string(v_words) & ", " & to_string(v_num_skipped) &
+            " repeated frames skipped." & add_msg_delimiter(msg), C_SCOPE, msg_id_panel);
+      elsif terminate_current_cmd.is_active /= '1' then
+        alert(config.timeout_severity, C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) & ", " &
+              to_string(v_num_skipped) & " repeated frames skipped, no other frame received." & add_msg_delimiter(msg),
+              C_SCOPE);
+      end if;
+    end procedure receive_new_frame;
 
   begin
 
@@ -329,7 +399,7 @@ begin
       -- update vvc activity
       update_vvc_activity_register(global_trigger_vvc_activity_register, vvc_status, INACTIVE, entry_num_in_vvc_activity_register, C_EXECUTOR_ID, last_cmd_idx_executed, command_queue.is_empty(VOID), C_SCOPE);
 
-      -- p_stream may wait at a slot boundary for the next request; tell it when none follows in this time step
+      -- p_stream may wait at a frame boundary for the next request; tell it when none follows in this time step
       if command_queue.is_empty(VOID) then
         stream_no_request <= stream_req.idx;
       end if;
@@ -348,6 +418,11 @@ begin
       -- Select between a provided msg_id_panel via the vvc_cmd_record from a VVC with a higher hierarchy or the
       -- msg_id_panel in this VVC's config. This is to correctly handle the logging when using Hierarchical-VVCs.
       v_msg_id_panel := get_msg_id_panel(v_cmd, vvc_config);
+
+      -- A receive after the option was off for a command has no reference
+      if not vvc_config.skip_unchanged_frames then
+        v_has_reference := false;
+      end if;
 
       if vvc_config.bfm_config.num_axes /= GC_NUM_AXES or vvc_config.bfm_config.status_enabled /= GC_STATUS_ENABLED then
         alert(TB_ERROR, "bfm_config.num_axes and bfm_config.status_enabled are set by GC_NUM_AXES and GC_STATUS_ENABLED and " &
@@ -369,7 +444,7 @@ begin
             alert(TB_ERROR, stream_request_error(v_cmd), C_SCOPE);
           else
             set_global_vvc_transaction_info(vvc_transaction_info_trigger, vvc_transaction_info, v_cmd, vvc_config, IN_PROGRESS, C_SCOPE);
-            -- p_stream starts the request at the next slot boundary; a posted slot is always sent. The error injection
+            -- p_stream starts the request at the next frame boundary; a posted frame is always sent. The error injection
             -- was copied into the command when the method was called.
             v_request_config                 := vvc_config.bfm_config;
             v_request_config.error_injection := v_cmd.error_injection;
@@ -378,6 +453,9 @@ begin
             wait until stream_ack.idx = v_request_idx;
             if is_status_operation(v_cmd.operation) then
               v_result := stream_ack.status;
+              if v_cmd.operation = CONTROLLER_RECEIVE_STATUS then
+                v_cmd.words := stream_ack.words;  -- for the Transaction Info
+              end if;
               if v_cmd.data_routing /= TO_SB then
                 work.td_vvc_entity_support_pkg.store_result(result_queue => result_queue,
                                                             cmd_idx      => v_cmd.cmd_idx,
@@ -397,13 +475,21 @@ begin
             -- p_status drives the status of every frame
             v_receive_config                := vvc_config.bfm_config;
             v_receive_config.status_enabled := false;
-            xy2_scan_head_receive(words          => v_result,
-                                  msg            => format_msg(v_cmd),
-                                  xy2_if         => xy2_vvc_if,
-                                  terminate_loop => terminate_current_cmd.is_active,
-                                  scope          => C_SCOPE,
-                                  msg_id_panel   => v_msg_id_panel,
-                                  config         => v_receive_config);
+            if vvc_config.skip_unchanged_frames then
+              receive_new_frame(v_result, v_reference, v_has_reference, format_msg(v_cmd), v_msg_id_panel, v_receive_config);
+              if is_received(v_result) then
+                v_reference     := v_result;
+                v_has_reference := true;
+              end if;
+            else
+              xy2_scan_head_receive(words          => v_result,
+                                    msg            => format_msg(v_cmd),
+                                    xy2_if         => xy2_vvc_if,
+                                    terminate_loop => terminate_current_cmd.is_active,
+                                    scope          => C_SCOPE,
+                                    msg_id_panel   => v_msg_id_panel,
+                                    config         => v_receive_config);
+            end if;
             if v_cmd.data_routing = TO_SB then
               xy2_vvc_sb.check_received(GC_INSTANCE_IDX, to_axis_words(v_result));
             else
@@ -557,21 +643,22 @@ begin
 
   --==========================================================================================
   -- Continuous stream (controller role)
-  -- - Drives SYNC and the channels. At every slot boundary (rising SENDCK edge) it starts the slot or gap the executor
+  -- - Drives SYNC and the channels. At every frame boundary (rising SENDCK edge) it starts the frame or gap the executor
   --   has requested, if any; otherwise one gap bit before every axis in use has sent a position word, and one repeat
-  --   slot of the last position words afterwards.
+  --   frame of the last position words afterwards.
   -- - A request posted in the time step of a rising edge, after the edge, waits for the next boundary.
   --==========================================================================================
   g_stream : if GC_ROLE = CONTROLLER generate
     p_stream : process is
       variable v_last_positions : t_xy2_axis_words := (others => C_XY2_NO_WORD); -- last position word sent per axis
-      variable v_repeating      : boolean          := false; -- repeat slots sent since the last requested slot
-      variable v_at_boundary    : boolean          := false; -- a status slot has ended at the current slot boundary
+      variable v_repeating      : boolean          := false; -- repeat frames sent since the last requested frame
+      variable v_at_boundary    : boolean          := false; -- a status frame has ended at the current frame boundary
       variable v_request_idx    : natural;
       variable v_status         : t_xy2_received_axis_words;
+      variable v_words          : t_xy2_axis_words; -- words of a receive-status repeat frame
       variable v_sent           : boolean;
 
-      -- SYNC and the channels in use '0': before the first slot and in gaps
+      -- SYNC and the channels in use '0': before the first frame and in gaps
       procedure drive_idle_lines is
       begin
         xy2_vvc_if.sync      <= '0';
@@ -582,7 +669,7 @@ begin
         end if;
       end procedure drive_idle_lines;
 
-      -- Keeps the position words of a sent slot for the repeat slots; command and raw words are never repeated. The
+      -- Keeps the position words of a sent frame for the repeat frames; command and raw words are never repeated. The
       -- BFM sends nothing for words that do not fit the axes in use, so those are not kept either.
       procedure remember_positions(
         constant words : in t_xy2_axis_words
@@ -612,8 +699,8 @@ begin
         return true;
       end function stream_has_started;
 
-      -- A requested gap: SYNC and the channels '0' from this slot boundary for the requested number of bit periods.
-      -- Returns at the falling edge of the last gap bit, like a transmit at the falling edge of its last bit, so a slot
+      -- A requested gap: SYNC and the channels '0' from this frame boundary for the requested number of bit periods.
+      -- Returns at the falling edge of the last gap bit, like a transmit at the falling edge of its last bit, so a frame
       -- requested then starts at the boundary where the gap ends. A terminated gap returns at once, and ends at the next
       -- bit boundary.
       procedure send_gap(
@@ -632,8 +719,8 @@ begin
         v_repeating := false;
       end procedure send_gap;
 
-      -- One repeat slot of the last position words, without injected errors; logged once, when repeating starts
-      procedure send_repeat_slot is
+      -- One repeat frame of the last position words, without injected errors; logged once, when repeating starts
+      procedure send_repeat_frame is
         variable v_config : t_xy2_bfm_config := vvc_config.bfm_config;
       begin
         if not v_repeating then
@@ -647,12 +734,12 @@ begin
         v_config.id_for_bfm      := ID_NEVER;
         v_config.id_for_bfm_wait := ID_NEVER;
         xy2_controller_transmit(words        => v_last_positions,
-                                msg          => "repeat slot",
+                                msg          => "repeat frame",
                                 xy2_if       => xy2_vvc_if,
                                 scope        => C_SCOPE,
                                 msg_id_panel => vvc_config.msg_id_panel,
                                 config       => v_config);
-      end procedure send_repeat_slot;
+      end procedure send_repeat_frame;
 
     begin
       drive_idle_lines;
@@ -663,7 +750,8 @@ begin
         v_at_boundary := false;
         if stream_req.idx /= stream_ack.idx then
           v_request_idx := stream_req.idx;
-          v_status      := C_NO_STATUS;
+          v_status      := C_NOTHING_RECEIVED;
+          v_words       := (others => C_XY2_NO_WORD);
           v_sent        := true;
           case stream_req.cmd.operation is
             when CONTROLLER_INSERT_GAP =>
@@ -678,8 +766,9 @@ begin
                                                          config       => stream_req.config);
               remember_positions(stream_req.cmd.words);
             when CONTROLLER_RECEIVE_STATUS =>
-              -- A repeat slot that returns its status
+              -- A repeat frame that returns its status
               if stream_has_started then
+                v_words := v_last_positions;
                 xy2_controller_transmit_and_receive_status(words        => v_last_positions,
                                                            status       => v_status,
                                                            msg          => format_msg(stream_req.cmd),
@@ -703,8 +792,8 @@ begin
                                       config       => stream_req.config);
               remember_positions(stream_req.cmd.words);
           end case;
-          stream_ack <= (idx => v_request_idx, status => v_status, sent => v_sent);
-          -- A status slot returns at the next slot boundary, before the executor can post its next request: wait for
+          stream_ack <= (idx => v_request_idx, status => v_status, words => v_words, sent => v_sent);
+          -- A status frame returns at the next frame boundary, before the executor can post its next request: wait for
           -- that request, or for the executor's report that none follows, without letting time pass
           if is_status_operation(stream_req.cmd.operation) and to_x01(xy2_vvc_if.sendck) = '1' and
              xy2_vvc_if.sendck'last_event = 0 ns then
@@ -712,7 +801,7 @@ begin
             v_at_boundary := true;
           end if;
         elsif stream_has_started then
-          send_repeat_slot;
+          send_repeat_frame;
         else
           drive_idle_lines;             -- one gap bit, until the next rising edge
         end if;

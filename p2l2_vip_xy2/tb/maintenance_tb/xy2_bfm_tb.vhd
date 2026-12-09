@@ -43,11 +43,11 @@ architecture func of xy2_bfm_tb is
   constant C_BARRIER_TIMEOUT : time := 10 ms;
 
   constant C_CLOCK_PERIOD    : time    := C_XY2_CLOCK_PERIOD_DEFAULT;
-  constant C_BITS_PER_SLOT   : positive := C_XY2_WORD_LENGTH;
-  constant C_SLOT_TIME       : time     := C_BITS_PER_SLOT * C_CLOCK_PERIOD;
+  constant C_BITS_PER_FRAME   : positive := C_XY2_WORD_LENGTH;
+  constant C_FRAME_TIME       : time     := C_BITS_PER_FRAME * C_CLOCK_PERIOD;
   constant C_WORD_LINE_BITS  : natural  := C_XY2_WORD_LENGTH;
   -- Longest wait for the recorder to store a frame that has ended
-  constant C_FRAME_WAIT      : time     := C_BITS_PER_SLOT * C_CLOCK_PERIOD;
+  constant C_FRAME_WAIT      : time     := C_BITS_PER_FRAME * C_CLOCK_PERIOD;
 
   subtype t_line_bits is std_ulogic_vector(C_WORD_LINE_BITS - 1 downto 0);
   type t_line_patterns is array (t_xy2_axis) of t_line_bits;
@@ -94,12 +94,12 @@ architecture func of xy2_bfm_tb is
   );
 
   -- Expect, receive timeout and error injection: two 16-bit positions and their line bits
-  constant C_SLOT_A      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"1234"), xy2_position_16(x"5678"));
-  constant C_SLOT_A_BITS : t_line_patterns  := (b"001_0001001000110100_0", b"001_0101011001111000_1", C_UNUSED);
-  constant C_SLOT_B      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"0001"), xy2_position_16(x"0002"));
-  constant C_SLOT_C      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"0003"), xy2_position_16(x"0004"));
+  constant C_FRAME_A      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"1234"), xy2_position_16(x"5678"));
+  constant C_FRAME_A_BITS : t_line_patterns  := (b"001_0001001000110100_0", b"001_0101011001111000_1", C_UNUSED);
+  constant C_FRAME_B      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"0001"), xy2_position_16(x"0002"));
+  constant C_FRAME_C      : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"0003"), xy2_position_16(x"0004"));
 
-  constant C_TIMEOUT         : time := 50 us; -- receive timeout in receive_timeout, five word slots
+  constant C_TIMEOUT         : time := 50 us; -- receive timeout in receive_timeout, five frames
   constant C_EXPECT_TIMEOUT  : time := 20 us; -- expect's own timeout, shorter than C_TIMEOUT
 
   constant C_NO_WORD_ERROR : t_xy2_word_error := C_XY2_NO_ERROR_INJECTION.word(AXIS_X);
@@ -308,7 +308,7 @@ begin
       xy2_controller_transmit(words, msg, xy2_if, C_SCOPE, shared_msg_id_panel, v_config);
     end procedure transmit;
 
-    -- Recorded frame idx is one correctly framed word slot with the expected line bits on the axes in use
+    -- Recorded frame idx has correct framing and the expected line bits on the axes in use
     procedure check_frame(
       constant idx      : in natural;
       constant expected : in t_line_patterns;
@@ -386,9 +386,9 @@ begin
       clock_period <= C_CLOCK_PERIOD;
     end procedure change_one_period;
 
-    -- C_SLOT_A driven by the testbench as the BFM would, except that SYNC goes to last_sync last_sync_delay after the
+    -- C_FRAME_A driven by the testbench as the BFM would, except that SYNC goes to last_sync last_sync_delay after the
     -- rising edge of the last bit (instead of '0' on the edge). SYNC is '0' again from the next rising edge.
-    procedure drive_slot_by_hand(
+    procedure drive_frame_by_hand(
       constant last_sync       : in std_ulogic;
       constant last_sync_delay : in time
     ) is
@@ -400,12 +400,12 @@ begin
         else
           xy2_if.sync <= last_sync after last_sync_delay;
         end if;
-        xy2_if.channel_x <= C_SLOT_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 - frame_bit);
-        xy2_if.channel_y <= C_SLOT_A_BITS(AXIS_Y)(C_WORD_LINE_BITS - 1 - frame_bit);
+        xy2_if.channel_x <= C_FRAME_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 - frame_bit);
+        xy2_if.channel_y <= C_FRAME_A_BITS(AXIS_Y)(C_WORD_LINE_BITS - 1 - frame_bit);
       end loop;
       wait until rising_edge(xy2_if.sendck);
       xy2_if.sync <= '0';
-    end procedure drive_slot_by_hand;
+    end procedure drive_frame_by_hand;
 
     -- One transmit with error injection; the config is set back afterwards
     procedure transmit_with(
@@ -428,7 +428,7 @@ begin
     disable_log_msg(ID_BLOCKING); -- the barriers
     log(ID_LOG_HDR_LARGE, "Simulating " & GC_TESTCASE, C_SCOPE);
 
-    -- Idle levels of the controller before its first slot. Driven by this process, which also calls the controller
+    -- Idle levels of the controller before its first frame. Driven by this process, which also calls the controller
     -- BFM, so the BFM changes them through the same drivers.
     xy2_if.sync      <= '0';
     xy2_if.channel_x <= '0';
@@ -441,10 +441,10 @@ begin
       log(ID_LOG_HDR, "Every word type with boundary values, 2 axes, back to back", C_SCOPE);
       barrier("2 axes");
       for i in C_WORD_TYPES_2_AXES'range loop
-        transmit(C_WORD_TYPES_2_AXES(i), "2 axes, slot " & to_string(i));
+        transmit(C_WORD_TYPES_2_AXES(i), "2 axes, frame " & to_string(i));
       end loop;
       for i in C_WORD_TYPES_2_AXES'range loop
-        check_frame(i, C_WORD_TYPES_2_AXES_BITS(i), "2 axes, slot " & to_string(i));
+        check_frame(i, C_WORD_TYPES_2_AXES_BITS(i), "2 axes, frame " & to_string(i));
       end loop;
 
       log(ID_LOG_HDR, "One type per axis, 3 axes", C_SCOPE);
@@ -458,13 +458,13 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "back_to_back_transmits" then
       barrier("back to back");
-      transmit(C_WORD_TYPES_2_AXES(0), "first slot");
-      transmit(C_WORD_TYPES_2_AXES(1), "second slot");
-      check_frame(0, C_WORD_TYPES_2_AXES_BITS(0), "first slot");
-      check_frame(1, C_WORD_TYPES_2_AXES_BITS(1), "second slot");
-      check_value(frames(1).sync_rise_time - frames(0).sync_rise_time, C_BITS_PER_SLOT * C_CLOCK_PERIOD, ERROR,
-                  "One slot (20 bit periods) between the rising SYNC edges", C_SCOPE, ID_NEVER);
-      check_value(frames(1).gap_bits, 0, ERROR, "SYNC low only for the last bit of the first slot", C_SCOPE, ID_NEVER);
+      transmit(C_WORD_TYPES_2_AXES(0), "first frame");
+      transmit(C_WORD_TYPES_2_AXES(1), "second frame");
+      check_frame(0, C_WORD_TYPES_2_AXES_BITS(0), "first frame");
+      check_frame(1, C_WORD_TYPES_2_AXES_BITS(1), "second frame");
+      check_value(frames(1).sync_rise_time - frames(0).sync_rise_time, C_BITS_PER_FRAME * C_CLOCK_PERIOD, ERROR,
+                  "One frame (20 bit periods) between the rising SYNC edges", C_SCOPE, ID_NEVER);
+      check_value(frames(1).gap_bits, 0, ERROR, "SYNC low only for the last bit of the first frame", C_SCOPE, ID_NEVER);
       barrier("end");
       check_alerts("back_to_back_transmits");
 
@@ -472,11 +472,11 @@ begin
     elsif GC_TESTCASE = "transmit_raw_words" then
       barrier("raw words");
       for i in C_RAW_WORDS'range loop
-        transmit(C_RAW_WORDS(i), "raw slot " & to_string(i));
+        transmit(C_RAW_WORDS(i), "raw frame " & to_string(i));
       end loop;
       -- sent unchanged
       for i in C_RAW_WORDS'range loop
-        check_frame(i, (C_RAW_WORDS(i)(AXIS_X).value, C_RAW_WORDS(i)(AXIS_Y).value, C_UNUSED), "raw slot " & to_string(i));
+        check_frame(i, (C_RAW_WORDS(i)(AXIS_X).value, C_RAW_WORDS(i)(AXIS_Y).value, C_UNUSED), "raw frame " & to_string(i));
       end loop;
       barrier("end");
       check_alerts("transmit_raw_words");
@@ -484,8 +484,8 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "receive_started_mid_word" then
       barrier("receive started mid word");
-      transmit(C_WORD_TYPES_2_AXES(0), "slot started before the receive");
-      transmit(C_WORD_TYPES_2_AXES(1), "slot received");
+      transmit(C_WORD_TYPES_2_AXES(0), "frame started before the receive");
+      transmit(C_WORD_TYPES_2_AXES(1), "frame received");
       barrier("end");
       check_alerts("receive_started_mid_word");
 
@@ -532,29 +532,29 @@ begin
 
     --============================================================================================================================
     elsif GC_TESTCASE = "expect_match_and_mismatch" then
-      barrier("matching slot");
-      transmit(C_SLOT_A, "A");
-      barrier("mismatching slot");
-      transmit(C_SLOT_B, "B");
-      barrier("expected slot as the third");
-      transmit(C_SLOT_B, "B");
-      transmit(C_SLOT_C, "C");
-      transmit(C_SLOT_A, "A");
-      barrier("expected slot missing");
-      transmit(C_SLOT_B, "B");
-      transmit(C_SLOT_C, "C");
-      barrier("any number of slots before the timeout");
-      transmit(C_SLOT_B, "B");
-      transmit(C_SLOT_C, "C");
-      transmit(C_SLOT_A, "A");
+      barrier("matching frame");
+      transmit(C_FRAME_A, "A");
+      barrier("mismatching frame");
+      transmit(C_FRAME_B, "B");
+      barrier("expected frame as the third");
+      transmit(C_FRAME_B, "B");
+      transmit(C_FRAME_C, "C");
+      transmit(C_FRAME_A, "A");
+      barrier("expected frame missing");
+      transmit(C_FRAME_B, "B");
+      transmit(C_FRAME_C, "C");
+      barrier("any number of frames before the timeout");
+      transmit(C_FRAME_B, "B");
+      transmit(C_FRAME_C, "C");
+      transmit(C_FRAME_A, "A");
       barrier("end");
       check_alerts("expect_match_and_mismatch");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "receive_timeout" then
-      barrier("receive without a slot");
-      barrier("slot before the timeout");
-      transmit(C_SLOT_A, "A");
+      barrier("receive without a frame");
+      barrier("frame before the timeout");
+      transmit(C_FRAME_A, "A");
       barrier("expect with its own timeout");
       barrier("end");
       check_alerts("receive_timeout");
@@ -562,9 +562,9 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "parity_error_injection" then
       barrier("parity on Y");
-      transmit_with(C_SLOT_A, invert_parity_on(AXIS_Y), "inverted parity on Y");
+      transmit_with(C_FRAME_A, invert_parity_on(AXIS_Y), "inverted parity on Y");
       -- Y: the correct parity bit '1' inverted
-      check_frame(0, (C_SLOT_A_BITS(AXIS_X), b"001_0101011001111000_0", C_UNUSED), "inverted parity on Y");
+      check_frame(0, (C_FRAME_A_BITS(AXIS_X), b"001_0101011001111000_0", C_UNUSED), "inverted parity on Y");
       barrier("18-bit position");
       transmit_with(xy2_axis_words(xy2_position_18("01" & x"2345"), xy2_position_16(x"0001")), invert_parity_on(AXIS_X), "18-bit position");
       barrier("command and 18-bit position with D17 = D16 = 1");
@@ -572,16 +572,16 @@ begin
                     (word => (others => (invert_parity => true, replace_type_bits => false, type_bits => "000")),
                      sync_high_bit_periods => C_XY2_SYNC_HIGH_BIT_PERIODS), "other type");
       barrier("NO_ALERT");
-      transmit_with(C_SLOT_A, invert_parity_on(AXIS_X), "not reported");
+      transmit_with(C_FRAME_A, invert_parity_on(AXIS_X), "not reported");
       barrier("end");
       check_alerts("parity_error_injection");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "type_bits_error_injection" then
       barrier("undefined type bits");
-      transmit_with(C_SLOT_A, type_bits_on(AXIS_X, "000"), "type bits 000 on a 16-bit position");
+      transmit_with(C_FRAME_A, type_bits_on(AXIS_X, "000"), "type bits 000 on a 16-bit position");
       -- parity over the bits sent: 5 ones in the data, even parity
-      check_frame(0, (b"000_0001001000110100_1", C_SLOT_A_BITS(AXIS_Y), C_UNUSED), "type bits 000");
+      check_frame(0, (b"000_0001001000110100_1", C_FRAME_A_BITS(AXIS_Y), C_UNUSED), "type bits 000");
       barrier("command sent as 16-bit position");
       transmit_with(xy2_axis_words(xy2_command(code => x"12", param => x"34"), xy2_position_16(x"0001")),
                     type_bits_on(AXIS_X, "001"), "type bits 001 on a command");
@@ -592,12 +592,12 @@ begin
       -- only bit 19 replaced; odd parity of the 18-bit position over the bits sent
       check_frame(2, (b"0_01_0010001101000101_0", C_UNUSED, C_UNUSED), "type bit 0 on an 18-bit position");
       barrier("type bits and inverted parity");
-      transmit_with(C_SLOT_A, type_bits_on(AXIS_X, "010", invert_parity => true), "type bits 010 and inverted parity");
+      transmit_with(C_FRAME_A, type_bits_on(AXIS_X, "010", invert_parity => true), "type bits 010 and inverted parity");
       check_frame(3, (b"010_0001001000110100_1", C_UNUSED, C_UNUSED), "type bits 010 and inverted parity");
       barrier("word error on a RAW word");
       v_frames := num_frames;
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      transmit_with(xy2_axis_words(xy2_raw(C_SLOT_A_BITS(AXIS_X)), xy2_position_16(x"0001")), type_bits_on(AXIS_X, "000"), "RAW");
+      transmit_with(xy2_axis_words(xy2_raw(C_FRAME_A_BITS(AXIS_X)), xy2_position_16(x"0001")), type_bits_on(AXIS_X, "000"), "RAW");
       check_alerts("word error on a RAW word");
       wait for C_FRAME_WAIT;
       check_value(num_frames, v_frames, ERROR, "Nothing sent for a word error on a RAW word", C_SCOPE, ID_NEVER);
@@ -607,22 +607,22 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "sync_length_error_injection" then
       barrier("SYNC high for 1 bit period");
-      transmit_with(C_SLOT_A, sync_high_for(1), "SYNC 1");
-      transmit(C_SLOT_A, "next slot");
+      transmit_with(C_FRAME_A, sync_high_for(1), "SYNC 1");
+      transmit(C_FRAME_A, "next frame");
       check_frame_length(0, 1, "00", "SYNC 1");
-      check_frame(1, C_SLOT_A_BITS, "slot after SYNC 1");
+      check_frame(1, C_FRAME_A_BITS, "frame after SYNC 1");
       barrier("SYNC high for 18 bit periods");
-      transmit_with(C_SLOT_A, sync_high_for(18), "SYNC 18");
-      transmit(C_SLOT_A, "next slot");
+      transmit_with(C_FRAME_A, sync_high_for(18), "SYNC 18");
+      transmit(C_FRAME_A, "next frame");
       -- the word without its parity bit
-      check_frame_length(2, 18, C_SLOT_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 downto 1), "SYNC 18");
-      check_frame(3, C_SLOT_A_BITS, "slot after SYNC 18");
+      check_frame_length(2, 18, C_FRAME_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 downto 1), "SYNC 18");
+      check_frame(3, C_FRAME_A_BITS, "frame after SYNC 18");
       barrier("SYNC high for 21 bit periods");
-      transmit_with(C_SLOT_A, sync_high_for(21), "SYNC 21");
-      transmit(C_SLOT_A, "next slot");
+      transmit_with(C_FRAME_A, sync_high_for(21), "SYNC 21");
+      transmit(C_FRAME_A, "next frame");
       -- the word followed by two '0' bits
-      check_frame_length(4, 21, C_SLOT_A_BITS(AXIS_X) & "00", "SYNC 21");
-      check_frame(5, C_SLOT_A_BITS, "slot after SYNC 21");
+      check_frame_length(4, 21, C_FRAME_A_BITS(AXIS_X) & "00", "SYNC 21");
+      check_frame(5, C_FRAME_A_BITS, "frame after SYNC 21");
       barrier("end");
       check_alerts("sync_length_error_injection");
 
@@ -630,12 +630,12 @@ begin
     elsif GC_TESTCASE = "status_transfer" then
       log(ID_LOG_HDR, "Status disabled: the scan head drives nothing", C_SCOPE);
       barrier("status disabled");
-      transmit(C_SLOT_A, "status disabled");
-      check_frame(0, C_SLOT_A_BITS, "status disabled");
+      transmit(C_FRAME_A, "status disabled");
+      check_frame(0, C_FRAME_A_BITS, "status disabled");
       check_frame_status(0, (others => C_XY2_NO_WORD), "status disabled");
       v_frames := num_frames;
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      transmit_and_receive_status(C_SLOT_A, "status disabled");
+      transmit_and_receive_status(C_FRAME_A, "status disabled");
       check_alerts("transmit and receive status with status disabled");
       wait for C_FRAME_WAIT;
       check_value(num_frames, v_frames, ERROR, "Nothing sent with status disabled", C_SCOPE, ID_NEVER);
@@ -643,14 +643,14 @@ begin
       log(ID_LOG_HDR, "2 axes: the status of the same frame, back to back", C_SCOPE);
       v_config.status_enabled := true;
       barrier("2 axes");
-      transmit_and_receive_status(C_SLOT_A, "2 axes, first slot");
-      check_status(C_STATUS_A, "2 axes, first slot");
-      transmit_and_receive_status(C_SLOT_B, "2 axes, second slot");
-      check_status(C_STATUS_B, "2 axes, second slot");
-      check_frame(1, C_SLOT_A_BITS, "2 axes, first slot");
-      check_frame_status(1, C_STATUS_A, "2 axes, first slot");
-      check_frame_status(2, C_STATUS_B, "2 axes, second slot");
-      check_value(frames(2).sync_rise_time - frames(1).sync_rise_time, C_SLOT_TIME, ERROR,
+      transmit_and_receive_status(C_FRAME_A, "2 axes, first frame");
+      check_status(C_STATUS_A, "2 axes, first frame");
+      transmit_and_receive_status(C_FRAME_B, "2 axes, second frame");
+      check_status(C_STATUS_B, "2 axes, second frame");
+      check_frame(1, C_FRAME_A_BITS, "2 axes, first frame");
+      check_frame_status(1, C_STATUS_A, "2 axes, first frame");
+      check_frame_status(2, C_STATUS_B, "2 axes, second frame");
+      check_value(frames(2).sync_rise_time - frames(1).sync_rise_time, C_FRAME_TIME, ERROR,
                   "Back to back after transmit and receive status", C_SCOPE, ID_NEVER);
 
       log(ID_LOG_HDR, "3 axes", C_SCOPE);
@@ -698,14 +698,14 @@ begin
         -- let the clock run at the new period before the scan head measures it
         wait for 2 * C_CLOCK_PERIOD;
         barrier("clock period " & to_string(v_period, ns));
-        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "first slot");
-        check_status(C_STATUS_3_AXES, "first slot at " & to_string(v_period, ns));
-        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "second slot");
-        check_status(C_STATUS_3_AXES, "second slot at " & to_string(v_period, ns));
-        check_frame(2 * i, C_WORD_TYPES_3_AXES_BITS, "first slot at " & to_string(v_period, ns));
-        check_frame_status(2 * i, C_STATUS_3_AXES, "first slot at " & to_string(v_period, ns));
+        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "first frame");
+        check_status(C_STATUS_3_AXES, "first frame at " & to_string(v_period, ns));
+        transmit_and_receive_status(C_WORD_TYPES_3_AXES, "second frame");
+        check_status(C_STATUS_3_AXES, "second frame at " & to_string(v_period, ns));
+        check_frame(2 * i, C_WORD_TYPES_3_AXES_BITS, "first frame at " & to_string(v_period, ns));
+        check_frame_status(2 * i, C_STATUS_3_AXES, "first frame at " & to_string(v_period, ns));
         await_frames(2 * i + 2);
-        check_value(frames(2 * i + 1).sync_rise_time - frames(2 * i).sync_rise_time, C_BITS_PER_SLOT * v_period, ERROR,
+        check_value(frames(2 * i + 1).sync_rise_time - frames(2 * i).sync_rise_time, C_BITS_PER_FRAME * v_period, ERROR,
                     "Back to back at " & to_string(v_period, ns), C_SCOPE, ID_NEVER);
       end loop;
       barrier("end");
@@ -716,18 +716,18 @@ begin
       log(ID_LOG_HDR, "A gap with the clock running raises no clock alert", C_SCOPE);
       barrier("gap");
       wait for 5 * C_CLOCK_PERIOD;
-      transmit(C_SLOT_A, "after a gap");
+      transmit(C_FRAME_A, "after a gap");
       log(ID_LOG_HDR, "One period 20 ns too long, one 20 ns too short", C_SCOPE);
       barrier("long period");
       change_one_period(20 ns);
-      transmit(C_SLOT_A, "after a long period");
+      transmit(C_FRAME_A, "after a long period");
       barrier("short period");
       change_one_period(-20 ns);
-      transmit(C_SLOT_A, "after a short period");
+      transmit(C_FRAME_A, "after a short period");
       barrier("periods inside the margin");
       change_one_period(20 ns);
       change_one_period(-20 ns);
-      transmit(C_SLOT_A, "after periods within the margin");
+      transmit(C_FRAME_A, "after periods within the margin");
       log(ID_LOG_HDR, "Stopped clock", C_SCOPE);
       barrier("stopped clock");
       wait until rising_edge(xy2_if.sendck);
@@ -747,30 +747,30 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "setup_hold_check" then
       barrier("data changing on the rising edge");
-      transmit(C_SLOT_A, "data on the rising edge");
+      transmit(C_FRAME_A, "data on the rising edge");
       barrier("setup within the limit");
       wait until falling_edge(xy2_if.sendck);
       wait for C_CLOCK_PERIOD - 70 ns;  -- 70 ns before the next falling edge: more than setup_time, less than hold_time
       xy2_if.channel_x <= not xy2_if.channel_x;
-      transmit(C_SLOT_A, "after a change within the setup limit");
+      transmit(C_FRAME_A, "after a change within the setup limit");
       barrier("setup on channel X");
       wait until falling_edge(xy2_if.sendck);
       wait for C_CLOCK_PERIOD - 20 ns;  -- 20 ns before the next falling edge
       xy2_if.channel_x <= not xy2_if.channel_x;
-      transmit(C_SLOT_A, "after a setup violation");
+      transmit(C_FRAME_A, "after a setup violation");
       barrier("hold on channel Y");
       wait until falling_edge(xy2_if.sendck);
       wait for 70 ns;                   -- less than hold_time, more than setup_time
       xy2_if.channel_y <= not xy2_if.channel_y;
-      transmit(C_SLOT_A, "after a hold violation");
+      transmit(C_FRAME_A, "after a hold violation");
       barrier("setup on SYNC");
       -- SYNC falls 20 ns before the falling edge where the last bit is sampled
-      drive_slot_by_hand('0', clock_high_time - 20 ns);
+      drive_frame_by_hand('0', clock_high_time - 20 ns);
       barrier("NO_ALERT");
       wait until falling_edge(xy2_if.sendck);
       wait for C_CLOCK_PERIOD - 20 ns;
       xy2_if.channel_x <= not xy2_if.channel_x;
-      transmit(C_SLOT_A, "setup violation not reported");
+      transmit(C_FRAME_A, "setup violation not reported");
       barrier("end");
       check_alerts("setup_hold_check");
 
@@ -778,32 +778,32 @@ begin
     elsif GC_TESTCASE = "gap_check" then
       barrier("SYNC low before the first word, then back to back");
       wait for 5 * C_CLOCK_PERIOD;
-      transmit(C_SLOT_A, "first word");
-      transmit(C_SLOT_B, "back to back");
+      transmit(C_FRAME_A, "first word");
+      transmit(C_FRAME_B, "back to back");
       barrier("gap");
       wait for 3 * C_CLOCK_PERIOD;
-      transmit(C_SLOT_A, "after a gap");
+      transmit(C_FRAME_A, "after a gap");
       barrier("SYNC fell before the call");
-      transmit(C_SLOT_B, "before the call");
-      wait for C_SLOT_TIME;
-      transmit(C_SLOT_A, "after a gap");
+      transmit(C_FRAME_B, "before the call");
+      wait for C_FRAME_TIME;
+      transmit(C_FRAME_A, "after a gap");
       barrier("NO_ALERT");
       wait for 3 * C_CLOCK_PERIOD;
-      transmit(C_SLOT_A, "gap not reported");
+      transmit(C_FRAME_A, "gap not reported");
       barrier("end");
       check_alerts("gap_check");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "invalid_line_levels" then
       barrier("'X' and 'Z' on the channels");
-      -- C_SLOT_A with an 'X' data bit on X and a 'Z' parity bit on Y
+      -- C_FRAME_A with an 'X' data bit on X and a 'Z' parity bit on Y
       transmit(xy2_axis_words(xy2_raw("0010001001000X101000"), xy2_raw("0010101011001111000Z")), "'X' and 'Z'");
       barrier("'X' on SYNC");
-      drive_slot_by_hand('X', 0 ns);
+      drive_frame_by_hand('X', 0 ns);
       barrier("'X' on a status line");
       v_config.status_enabled := true;
       wait for 2 * C_CLOCK_PERIOD;      -- the scan head drives x_stat to 'X' first
-      transmit_and_receive_status(C_SLOT_A, "'X' on x_stat");
+      transmit_and_receive_status(C_FRAME_A, "'X' on x_stat");
       check_value(v_status(AXIS_X).line_bits, (C_WORD_LINE_BITS - 1 downto 0 => 'X'), MATCH_EXACT, ERROR,
                   "x_stat returned as sampled", C_SCOPE, msg_id => ID_NEVER);
       check_value(v_status(AXIS_Y).line_bits, (C_WORD_LINE_BITS - 1 downto 0 => 'Z'), MATCH_EXACT, ERROR,
@@ -819,7 +819,7 @@ begin
       v_frames         := num_frames;
       v_start          := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      transmit(C_SLOT_A, "no clock");
+      transmit(C_FRAME_A, "no clock");
       check_alerts("transmit without clock");
       check_value(now - v_start, v_config.timeout, ERROR, "Transmit returns at the timeout", C_SCOPE, ID_NEVER);
       check_value(num_frames, v_frames, ERROR, "Nothing sent without clock", C_SCOPE, ID_NEVER);
@@ -829,25 +829,25 @@ begin
       v_config.status_enabled := true;
       barrier("invalid calls");
       barrier("next frame");
-      transmit_and_receive_status(C_SLOT_A, "status sent by a call before the frame");
+      transmit_and_receive_status(C_FRAME_A, "status sent by a call before the frame");
       check_status(C_STATUS_A, "status sent by a call before the frame");
       check_frame_status(0, C_STATUS_A, "status sent by a call before the frame");
 
       log(ID_LOG_HDR, "Called at the falling edge that samples bit 19: that frame; later in a frame: the next one", C_SCOPE);
       barrier("at the frame start");
-      transmit_and_receive_status(C_SLOT_B, "status sent by a call at the frame start");
+      transmit_and_receive_status(C_FRAME_B, "status sent by a call at the frame start");
       check_status(C_STATUS_B, "status sent by a call at the frame start");
       check_frame_status(1, C_STATUS_B, "status sent by a call at the frame start");
       barrier("inside a frame");
-      transmit_and_receive_status(C_SLOT_A, "frame in which the call is made");
-      transmit_and_receive_status(C_SLOT_B, "next frame");
+      transmit_and_receive_status(C_FRAME_A, "frame in which the call is made");
+      transmit_and_receive_status(C_FRAME_B, "next frame");
       check_status(C_STATUS_A, "status sent by a call inside the frame before");
       check_frame_status(3, C_STATUS_A, "status sent by a call inside the frame before");
 
       log(ID_LOG_HDR, "Frames with a wrong SYNC length", C_SCOPE);
       barrier("SYNC length");
-      transmit_with(C_SLOT_A, sync_high_for(18), "SYNC 18");
-      transmit_with(C_SLOT_A, sync_high_for(21), "SYNC 21");
+      transmit_with(C_FRAME_A, sync_high_for(18), "SYNC 18");
+      transmit_with(C_FRAME_A, sync_high_for(21), "SYNC 21");
       await_frames(6);
       -- SYNC 18: cut off before bit 0
       check_value(frames(4).status_bits(AXIS_X)(18 downto 0), C_STATUS_A(AXIS_X).value(C_WORD_LINE_BITS - 1 downto 1),
@@ -961,14 +961,14 @@ begin
     end procedure check_received;
 
   begin
-    -- The steps of a test case leave gaps between slots; only gap_check checks them
+    -- The steps of a test case leave gaps between frames; only gap_check checks them
     v_config.gap_severity := NO_ALERT;
     --============================================================================================================================
     if GC_TESTCASE = "transmit_and_receive_word_types" then
       barrier("2 axes");
       for i in C_WORD_TYPES_2_AXES'range loop
-        receive("2 axes, slot " & to_string(i));
-        check_received(C_WORD_TYPES_2_AXES(i), "2 axes, slot " & to_string(i));
+        receive("2 axes, frame " & to_string(i));
+        check_received(C_WORD_TYPES_2_AXES(i), "2 axes, frame " & to_string(i));
       end loop;
       v_config.num_axes := 3;
       barrier("3 axes");
@@ -979,24 +979,24 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "back_to_back_transmits" then
       barrier("back to back");
-      receive("first slot");
-      check_received(C_WORD_TYPES_2_AXES(0), "first slot");
-      receive("second slot");
-      check_received(C_WORD_TYPES_2_AXES(1), "second slot");
+      receive("first frame");
+      check_received(C_WORD_TYPES_2_AXES(0), "first frame");
+      receive("second frame");
+      check_received(C_WORD_TYPES_2_AXES(1), "second frame");
       barrier("end");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "transmit_raw_words" then
       barrier("raw words");
-      -- undefined type bits: one word-error alert per word (000 in slot 0, 010 and 011 in slot 1)
+      -- undefined type bits: one word-error alert per word (000 in frame 0, 010 and 011 in frame 1)
       for i in C_RAW_WORDS'range loop
         increment_expected_alerts_and_stop_limit(ERROR, i + 1);
-        receive("raw slot " & to_string(i));
-        check_alerts("raw slot " & to_string(i));
-        check_received(C_RAW_WORDS_RECEIVED(i), "raw slot " & to_string(i));
+        receive("raw frame " & to_string(i));
+        check_alerts("raw frame " & to_string(i));
+        check_received(C_RAW_WORDS_RECEIVED(i), "raw frame " & to_string(i));
         for axis in AXIS_X to AXIS_Y loop
           check_value(v_received(axis).line_bits, C_RAW_WORDS(i)(axis).value, MATCH_EXACT, ERROR,
-                      "raw slot " & to_string(i) & ", axis " & to_string(axis) & ": line bits as sent", C_SCOPE, msg_id => ID_NEVER);
+                      "raw frame " & to_string(i) & ", axis " & to_string(axis) & ": line bits as sent", C_SCOPE, msg_id => ID_NEVER);
         end loop;
       end loop;
       barrier("end");
@@ -1004,58 +1004,58 @@ begin
     --============================================================================================================================
     elsif GC_TESTCASE = "receive_started_mid_word" then
       barrier("receive started mid word");
-      -- The first slot starts within one bit period; five bit periods later it is under way
+      -- The first frame starts within one bit period; five bit periods later it is under way
       wait for 5 * C_CLOCK_PERIOD;
-      receive("started inside the first slot");
-      check_received(C_WORD_TYPES_2_AXES(1), "started inside the first slot: the second slot");
+      receive("started inside the first frame");
+      check_received(C_WORD_TYPES_2_AXES(1), "started inside the first frame: the second frame");
       barrier("end");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "expect_match_and_mismatch" then
-      barrier("matching slot");
-      expect(C_SLOT_A, "A");
-      check_alerts("matching slot");
-      barrier("mismatching slot");
+      barrier("matching frame");
+      expect(C_FRAME_A, "A");
+      check_alerts("matching frame");
+      barrier("mismatching frame");
       v_start := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      expect(C_SLOT_A, "A, B sent");
-      check_alerts("mismatching slot");
-      -- the mismatch alert after the slot, not the timeout alert
-      check_value(now - v_start < 2 * C_SLOT_TIME, ERROR, "Mismatch reported after one slot", C_SCOPE, ID_NEVER);
-      barrier("expected slot as the third");
-      expect(C_SLOT_A, "A as the third slot", max_receptions => 3);
-      check_alerts("expected slot as the third");
-      barrier("expected slot missing");
+      expect(C_FRAME_A, "A, B sent");
+      check_alerts("mismatching frame");
+      -- the mismatch alert after the frame, not the timeout alert
+      check_value(now - v_start < 2 * C_FRAME_TIME, ERROR, "Mismatch reported after one frame", C_SCOPE, ID_NEVER);
+      barrier("expected frame as the third");
+      expect(C_FRAME_A, "A as the third frame", max_receptions => 3);
+      check_alerts("expected frame as the third");
+      barrier("expected frame missing");
       v_start := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      expect(C_SLOT_A, "A not among two slots", max_receptions => 2);
-      check_alerts("expected slot missing");
-      check_value(now - v_start < 3 * C_SLOT_TIME, ERROR, "Mismatch reported after two slots", C_SCOPE, ID_NEVER);
-      barrier("any number of slots before the timeout");
-      expect(C_SLOT_A, "A among any number of slots", max_receptions => 0, timeout => C_TIMEOUT);
-      check_alerts("any number of slots before the timeout");
+      expect(C_FRAME_A, "A not among two frames", max_receptions => 2);
+      check_alerts("expected frame missing");
+      check_value(now - v_start < 3 * C_FRAME_TIME, ERROR, "Mismatch reported after two frames", C_SCOPE, ID_NEVER);
+      barrier("any number of frames before the timeout");
+      expect(C_FRAME_A, "A among any number of frames", max_receptions => 0, timeout => C_TIMEOUT);
+      check_alerts("any number of frames before the timeout");
       increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
-      expect(C_SLOT_A, "no limit at all", max_receptions => 0, timeout => 0 ns);
+      expect(C_FRAME_A, "no limit at all", max_receptions => 0, timeout => 0 ns);
       check_alerts("max_receptions 0 and timeout 0 ns");
       barrier("end");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "receive_timeout" then
       v_config.timeout := C_TIMEOUT;
-      barrier("receive without a slot");
+      barrier("receive without a frame");
       v_start := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      receive("no slot");
-      check_alerts("receive without a slot");
+      receive("no frame");
+      check_alerts("receive without a frame");
       check_value(now - v_start, C_TIMEOUT, ERROR, "Receive timeout alert at config.timeout", C_SCOPE, ID_NEVER);
-      barrier("slot before the timeout");
+      barrier("frame before the timeout");
       receive("A");
-      check_received(C_SLOT_A, "slot before the timeout");
-      check_alerts("slot before the timeout");
+      check_received(C_FRAME_A, "frame before the timeout");
+      check_alerts("frame before the timeout");
       barrier("expect with its own timeout");
       v_start := now;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
-      expect(C_SLOT_A, "no slot", timeout => C_EXPECT_TIMEOUT);
+      expect(C_FRAME_A, "no frame", timeout => C_EXPECT_TIMEOUT);
       check_alerts("expect with its own timeout");
       check_value(now - v_start, C_EXPECT_TIMEOUT, ERROR, "Expect timeout alert at its own timeout", C_SCOPE, ID_NEVER);
       barrier("end");
@@ -1066,8 +1066,8 @@ begin
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("inverted parity on Y");
       check_alerts("parity on Y");
-      check_axis(AXIS_X, C_SLOT_A(AXIS_X), false, "inverted parity on Y");
-      check_axis(AXIS_Y, C_SLOT_A(AXIS_Y), true, "inverted parity on Y");
+      check_axis(AXIS_X, C_FRAME_A(AXIS_X), false, "inverted parity on Y");
+      check_axis(AXIS_Y, C_FRAME_A(AXIS_Y), true, "inverted parity on Y");
       barrier("18-bit position");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("18-bit position");
@@ -1082,7 +1082,7 @@ begin
       barrier("NO_ALERT");
       v_config.word_error_severity := NO_ALERT;
       receive("not reported");
-      check_axis(AXIS_X, C_SLOT_A(AXIS_X), true, "parity error not reported");
+      check_axis(AXIS_X, C_FRAME_A(AXIS_X), true, "parity error not reported");
       check_alerts("NO_ALERT");
       barrier("end");
 
@@ -1093,7 +1093,7 @@ begin
       receive("type bits 000");
       check_alerts("undefined type bits");
       check_axis(AXIS_X, xy2_raw(b"000_0001001000110100_1"), false, "type bits 000");
-      check_axis(AXIS_Y, C_SLOT_A(AXIS_Y), false, "type bits 000");
+      check_axis(AXIS_Y, C_FRAME_A(AXIS_Y), false, "type bits 000");
       barrier("command sent as 16-bit position");
       receive("type bits 001 on a command");
       check_axis(AXIS_X, xy2_position_16(x"1234"), false, "type bits 001 on a command");
@@ -1119,38 +1119,38 @@ begin
       receive("SYNC 1");
       check_alerts("SYNC high for 1 bit period");
       check_framing_error("00", "SYNC 1");
-      receive("next slot");
-      check_received(C_SLOT_A, "slot after SYNC 1");
+      receive("next frame");
+      check_received(C_FRAME_A, "frame after SYNC 1");
       barrier("SYNC high for 18 bit periods");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("SYNC 18");
       check_alerts("SYNC high for 18 bit periods");
-      check_framing_error(C_SLOT_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 downto 1), "SYNC 18");
-      receive("next slot");
-      check_received(C_SLOT_A, "slot after SYNC 18");
+      check_framing_error(C_FRAME_A_BITS(AXIS_X)(C_WORD_LINE_BITS - 1 downto 1), "SYNC 18");
+      receive("next frame");
+      check_received(C_FRAME_A, "frame after SYNC 18");
       barrier("SYNC high for 21 bit periods");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("SYNC 21");
       check_alerts("SYNC high for 21 bit periods");
-      check_framing_error(C_SLOT_A_BITS(AXIS_X), "SYNC 21");
-      receive("next slot");
-      check_received(C_SLOT_A, "slot after SYNC 21");
+      check_framing_error(C_FRAME_A_BITS(AXIS_X), "SYNC 21");
+      receive("next frame");
+      check_received(C_FRAME_A, "frame after SYNC 21");
       barrier("end");
 
     --============================================================================================================================
     elsif GC_TESTCASE = "status_transfer" then
       barrier("status disabled");
       receive("status disabled");
-      check_received(C_SLOT_A, "status disabled");
+      check_received(C_FRAME_A, "status disabled");
       v_config.status_enabled := true;
       v_config.default_status := C_STATUS_A;
       barrier("2 axes");
-      receive("2 axes, first slot");
-      check_received(C_SLOT_A, "2 axes, first slot");
+      receive("2 axes, first frame");
+      check_received(C_FRAME_A, "2 axes, first frame");
       -- the next frame starts one bit period later
       v_config.default_status := C_STATUS_B;
-      receive("2 axes, second slot");
-      check_received(C_SLOT_B, "2 axes, second slot");
+      receive("2 axes, second frame");
+      check_received(C_FRAME_B, "2 axes, second frame");
       v_config.num_axes       := 3;
       v_config.default_status := C_STATUS_3_AXES;
       barrier("3 axes");
@@ -1180,9 +1180,9 @@ begin
         -- at 10 MHz with 50 % duty cycle the data is stable for only half a period after the sampling edge
         v_config.hold_time    := minimum(C_XY2_BFM_CONFIG_DEFAULT.hold_time, C_CLOCK_RATES(i) / 2);
         barrier("clock period " & to_string(C_CLOCK_RATES(i), ns));
-        for slot in 1 to 2 loop
-          receive("slot " & to_string(slot) & " at " & to_string(C_CLOCK_RATES(i), ns));
-          check_received(C_WORD_TYPES_3_AXES, "slot " & to_string(slot) & " at " & to_string(C_CLOCK_RATES(i), ns));
+        for frame in 1 to 2 loop
+          receive("frame " & to_string(frame) & " at " & to_string(C_CLOCK_RATES(i), ns));
+          check_received(C_WORD_TYPES_3_AXES, "frame " & to_string(frame) & " at " & to_string(C_CLOCK_RATES(i), ns));
         end loop;
       end loop;
       barrier("end");
@@ -1191,18 +1191,18 @@ begin
     elsif GC_TESTCASE = "clock_period_check" then
       barrier("gap");
       receive("after a gap");
-      check_received(C_SLOT_A, "after a gap");
+      check_received(C_FRAME_A, "after a gap");
       check_alerts("gap with the clock running");
       barrier("long period");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a long period");
       check_alerts("long period");
-      check_received(C_SLOT_A, "after a long period");
+      check_received(C_FRAME_A, "after a long period");
       barrier("short period");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a short period");
       check_alerts("short period");
-      check_received(C_SLOT_A, "after a short period");
+      check_received(C_FRAME_A, "after a short period");
       v_config.clock_period_margin := 30 ns;
       barrier("periods inside the margin");
       receive("after periods within the margin");
@@ -1230,17 +1230,17 @@ begin
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a setup violation");
       check_alerts("setup on channel X");
-      check_received(C_SLOT_A, "after a setup violation");
+      check_received(C_FRAME_A, "after a setup violation");
       barrier("hold on channel Y");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a hold violation");
       check_alerts("hold on channel Y");
-      check_received(C_SLOT_A, "after a hold violation");
+      check_received(C_FRAME_A, "after a hold violation");
       barrier("setup on SYNC");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("SYNC falling late");
       check_alerts("setup on SYNC");
-      check_received(C_SLOT_A, "SYNC falling late");
+      check_received(C_FRAME_A, "SYNC falling late");
       v_config.setup_hold_severity := NO_ALERT;
       barrier("NO_ALERT");
       receive("setup violation not reported");
@@ -1258,14 +1258,14 @@ begin
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a gap");
       check_alerts("gap");
-      check_received(C_SLOT_A, "after a gap");
+      check_received(C_FRAME_A, "after a gap");
       barrier("SYNC fell before the call");
-      -- called in the gap after the first slot
-      wait for C_SLOT_TIME + 2 * C_CLOCK_PERIOD;
+      -- called in the gap after the first frame
+      wait for C_FRAME_TIME + 2 * C_CLOCK_PERIOD;
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("called in a gap");
       check_alerts("SYNC fell before the call");
-      check_received(C_SLOT_A, "called in a gap");
+      check_received(C_FRAME_A, "called in a gap");
       v_config.gap_severity := NO_ALERT;
       barrier("NO_ALERT");
       receive("gap not reported");
@@ -1284,7 +1284,7 @@ begin
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("'X' on SYNC");
       check_alerts("'X' on SYNC");
-      check_framing_error(C_SLOT_A_BITS(AXIS_X), "'X' on SYNC");
+      check_framing_error(C_FRAME_A_BITS(AXIS_X), "'X' on SYNC");
       barrier("'X' on a status line");
       wait until falling_edge(xy2_if.sendck);
       xy2_if.x_stat <= 'X';

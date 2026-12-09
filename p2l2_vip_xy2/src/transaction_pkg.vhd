@@ -21,6 +21,8 @@ use ieee.numeric_std.all;
 library uvvm_util;
 context uvvm_util.uvvm_util_context;
 
+use work.xy2_bfm_pkg.all;
+
 --==========================================================================================
 --==========================================================================================
 package transaction_pkg is
@@ -72,21 +74,29 @@ package transaction_pkg is
   -- NOTE:
   --   If compound transaction is needed see example usage in Bitvis VIP SBI.
   --   If sub transaction is needed see example usage in Bitvis VIP Avalon-MM.
-  -- Base transaction
+  -- Base transaction, one per command. A field the command does not use keeps its default:
+  -- - words: controller transmit and transmit-and-receive-status: the words sent; controller receive-status: the words
+  --   of its repeat frame; scan-head receive: the words received
+  -- - status: controller status commands: the status received; scan-head transmit-status: the status sent
+  -- Received words and status are set when the command completes.
   type t_base_transaction is record
     operation           : t_operation;
-    --<USER_INPUT> Insert transaction information here.
-    --address             : unsigned(C_VVC_CMD_ADDR_MAX_LENGTH-1 downto 0);
-    --data                : std_logic_vector(C_VVC_CMD_DATA_MAX_LENGTH-1 downto 0);
+    words               : t_xy2_axis_words;
+    words_exp           : t_xy2_axis_words;       -- scan-head expect
+    status              : t_xy2_axis_words;
+    error_injection     : t_xy2_error_injection;  -- controller transmit commands, as copied when the method was called
+    num_bit_periods     : natural;                -- controller insert-gap
     vvc_meta            : t_vvc_meta;
     transaction_status  : t_transaction_status;
   end record t_base_transaction;
 
   constant C_BASE_TRANSACTION_SET_DEFAULT : t_base_transaction := (
     operation           => NO_OPERATION,
-    --<USER_INPUT> Insert transaction information here.
-    --address             => (others => '0'),
-    --data                => (others => '0'),
+    words               => (others => C_XY2_NO_WORD),
+    words_exp           => (others => C_XY2_NO_WORD),
+    status              => (others => C_XY2_NO_WORD),
+    error_injection     => C_XY2_NO_ERROR_INJECTION,
+    num_bit_periods     => 0,
     vvc_meta            => C_VVC_META_DEFAULT,
     transaction_status  => INACTIVE
   );
