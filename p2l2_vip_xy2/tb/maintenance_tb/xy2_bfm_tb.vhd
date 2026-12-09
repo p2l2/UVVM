@@ -76,8 +76,9 @@ architecture func of xy2_bfm_tb is
   );
 
   -- 3 axes, one type per axis
-  constant C_WORD_TYPES_3_AXES : t_xy2_axis_words :=
-    xy2_axis_words(xy2_position_16(x"8000"), xy2_command(code => x"12", param => x"34"), xy2_position_18("10" & x"AAAA"));
+  constant C_WORD_TYPES_3_AXES : t_xy2_axis_words := xy2_axis_words(xy2_position_16(x"8000"),
+                                                                    xy2_command(code => x"12", param => x"34"),
+                                                                    xy2_position_18("10" & x"AAAA"));
   constant C_WORD_TYPES_3_AXES_BITS : t_line_patterns :=
     (b"001_1000000000000000_0", b"111_00010010_00110100_0", b"1_101010101010101010_1");
 
@@ -108,8 +109,9 @@ architecture func of xy2_bfm_tb is
   -- downward compatible "11", D15..D0, "00"; 18-bit "1", D17..D0, "0"
   constant C_STATUS_A : t_xy2_axis_words := xy2_axis_words(xy2_raw(b"01_1100101000110101_00"), xy2_raw(b"1_101100111000101101_0"));
   constant C_STATUS_B : t_xy2_axis_words := xy2_axis_words(xy2_raw(b"11_0000111100001111_00"), xy2_raw(b"01_1111000011110000_00"));
-  constant C_STATUS_3_AXES : t_xy2_axis_words :=
-    xy2_axis_words(xy2_raw(b"01_0000000000000001_00"), xy2_raw(b"11_1000000000000000_00"), xy2_raw(b"1_111111111111111111_0"));
+  constant C_STATUS_3_AXES : t_xy2_axis_words := xy2_axis_words(xy2_raw(b"01_0000000000000001_00"),
+                                                                xy2_raw(b"11_1000000000000000_00"),
+                                                                xy2_raw(b"1_111111111111111111_0"));
 
   -- Clock periods of clock_rates: 2, 4 and 10 MHz
   type t_time_array is array (natural range <>) of time;

@@ -350,6 +350,7 @@ package body xy2_bfm_pkg is
   constant C_PARITY_BIT            : natural := 0;
   constant C_NO_WORD_ERROR         : t_xy2_word_error := C_XY2_NO_ERROR_INJECTION.word(AXIS_X);
   constant C_FIRST_BIT             : natural := C_XY2_WORD_LENGTH - 1;
+  constant C_TYPE_BITS_LOW         : natural := C_FIRST_BIT - C_TYPE_BITS_POSITION_16'length + 1; -- lowest of the type bits
 
   subtype t_line_bits is std_ulogic_vector(C_XY2_WORD_LENGTH - 1 downto 0);
   type t_line_bits_array is array (t_xy2_axis) of t_line_bits;
@@ -432,7 +433,7 @@ package body xy2_bfm_pkg is
       if word.word_type = POSITION_18 then
         v_bits(C_FIRST_BIT) := error.type_bits(error.type_bits'high);
       else
-        v_bits(C_FIRST_BIT downto C_FIRST_BIT - 2) := error.type_bits;
+        v_bits(C_FIRST_BIT downto C_TYPE_BITS_LOW) := error.type_bits;
       end if;
     end if;
     v_bits(C_PARITY_BIT) := xor v_bits(C_FIRST_BIT downto C_PARITY_BIT + 1);
@@ -458,12 +459,12 @@ package body xy2_bfm_pkg is
       return v_received;
     end if;
     v_even := (xor bits) = '0';
-    if bits(C_FIRST_BIT downto C_FIRST_BIT - 2) = C_TYPE_BITS_POSITION_16 then
+    if bits(C_FIRST_BIT downto C_TYPE_BITS_LOW) = C_TYPE_BITS_POSITION_16 then
       v_received.word.word_type                                := POSITION_16;
       v_received.word.value(C_POSITION_16_WIDTH - 1 downto 0)  := bits(C_POSITION_16_WIDTH downto C_PARITY_BIT + 1);
       v_received.parity_error                                  := not v_even;
     elsif bits(C_FIRST_BIT) = '1' then
-      if bits(C_FIRST_BIT downto C_FIRST_BIT - 2) = C_TYPE_BITS_COMMAND and v_even then
+      if bits(C_FIRST_BIT downto C_TYPE_BITS_LOW) = C_TYPE_BITS_COMMAND and v_even then
         v_received.word.word_type                                         := COMMAND;
         v_received.word.value(C_COMMAND_WIDTH - 1 downto 0)     := bits(C_COMMAND_WIDTH downto C_PARITY_BIT + 1);
       else
@@ -765,10 +766,10 @@ package body xy2_bfm_pkg is
     variable checks       : inout t_line_checks;
     signal   xy2_if       : in    t_xy2_if;
     constant at_next_fall : in    boolean;
-    constant proc_call : in    string;
-    constant msg       : in    string;
-    constant scope     : in    string;
-    constant config    : in    t_xy2_bfm_config
+    constant proc_call    : in    string;
+    constant msg          : in    string;
+    constant scope        : in    string;
+    constant config       : in    t_xy2_bfm_config
   ) is
     constant C_SINCE  : time := time_since_line_change(xy2_if, config.num_axes);
     variable v_change : time;

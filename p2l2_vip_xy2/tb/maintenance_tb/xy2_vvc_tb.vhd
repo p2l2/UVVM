@@ -324,7 +324,7 @@ begin
   -----------------------------------------------------------------------------
   -- Instantiate test harness
   -----------------------------------------------------------------------------
-  i_test_harness : entity work.xy2_vvc_th(struct_vvc)
+  i_test_harness : entity work.xy2_vvc_th(struct)
     port map(
       link_a => link_a,
       link_b => link_b,

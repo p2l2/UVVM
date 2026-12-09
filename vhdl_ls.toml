@@ -112,6 +112,11 @@ p2l2_vip_mdio.files = [
 'p2l2_vip_mdio/**/*.vhd',
 ]
 
+p2l2_vip_xy2.files = [
+'uvvm_vvc_framework/src_target_dependent/*.vhd',
+'p2l2_vip_xy2/**/*.vhd',
+]
+
 bitvis_uart.files = [
 'bitvis_uart/**/*.vhd',
 ]

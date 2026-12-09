@@ -331,15 +331,16 @@ begin
       return true;
     end function same_line_bits;
 
-    -- Receive with skip_unchanged_frames: receives frames until one differs from reference (if has_reference), all within
-    -- config.timeout from the call. Logs the returned frame once, with the number of frames skipped; one timeout alert.
+    -- Receive with skip_unchanged_frames: receives frames until one differs from reference_frame (if has_reference),
+    -- all within config.timeout from the call. Logs the returned frame once, with the number of frames skipped; one
+    -- timeout alert.
     procedure receive_new_frame(
-      variable words         : out t_xy2_received_axis_words;
-      constant reference     : in  t_xy2_received_axis_words;
-      constant has_reference : in  boolean;
-      constant msg           : in  string;
-      constant msg_id_panel  : in  t_msg_id_panel;
-      constant config        : in  t_xy2_bfm_config
+      variable words           : out t_xy2_received_axis_words;
+      constant reference_frame : in  t_xy2_received_axis_words;
+      constant has_reference   : in  boolean;
+      constant msg             : in  string;
+      constant msg_id_panel    : in  t_msg_id_panel;
+      constant config          : in  t_xy2_bfm_config
     ) is
       constant C_PROC_CALL   : string := "xy2_scan_head_receive()";
       constant C_DEADLINE    : time   := now + config.timeout;
@@ -361,7 +362,7 @@ begin
                               scope          => C_SCOPE,
                               msg_id_panel   => msg_id_panel,
                               config         => v_config);
-        exit when not is_received(v_words) or not has_reference or not same_line_bits(v_words, reference);
+        exit when not is_received(v_words) or not has_reference or not same_line_bits(v_words, reference_frame);
         v_num_skipped            := v_num_skipped + 1;
         v_config.id_for_bfm_wait := ID_NEVER;
       end loop;
@@ -864,6 +865,6 @@ begin
       end loop;
     end process p_status;
   end generate g_status;
-  --==========================================================================================
+--==========================================================================================
 
 end architecture behave;

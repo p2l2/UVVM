@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.14 |
-| State | Stage 5.3 – Increment 8: VVC reception, scoreboard and Transaction Info implemented; NVC regression PASS (31 test cases), mutations 18 of 18 |
+| Revision | 0.15 |
+| State | Stage 5.4 – Integration and verification report: shared files applied; compile all and context PASS; full regression PASS on NVC and GHDL (31 test cases each); VSG 0 violations; Questa NOT RUN (only at the very end, by user decision) |
 | Design | `xy2_100_vvc_design.md` rev 0.28 |
-| Base | `p2l2_vip_xy2` @ `d3088435` (increments 1–7 committed) |
+| Base | `p2l2_vip_xy2` @ `02c9ad96` (increments 1–8 committed) + the Stage 5.4 changes in section 4.2 |
 
 ## 1. Skeleton
 
@@ -116,7 +116,7 @@ Not yet applied: S-4 (executor, increment 5a), S-7 (increment 8), S-8 (increment
 
 ### 3.1 Feature status
 
-| Feature | Implemented | Verified (NVC) | Test cases |
+| Feature | Implemented | Verified (NVC, GHDL) | Test cases |
 |---------|-------------|----------------|------------|
 | REQ-001 Axes (2/3, unused axes) | increment 1 (BFM), 5a (VVC: `GC_NUM_AXES`) | yes | `transmit_and_receive_word_types`, `invalid_word_arguments`, `transmit_and_receive`, `role_and_argument_errors` |
 | REQ-002 Role per instance | increment 5a | yes | `role_and_argument_errors`, `sendck_generation` |
@@ -437,4 +437,97 @@ Mutations (`evidence/increment_8/mutate.py`, `run_mutations.sh`, one log each, `
 | Transaction Info: words of a transmit, error injection read from the configuration instead of the command, gap length, expected words, armed status, received status, words of a receive-status repeat frame missing; `COMPLETED` of a receive not published; not reset after a command | `framework_methods` |
 | Insert-gap ignores `terminate_current_cmd` | `framework_methods` |
 
-Decisions in this increment: D-77 (Transaction Info content per command) and D-78 (no test for the log message of the repeat start), approved by the user on 2026-12-09; D-79 (receive loop for `skip_unchanged_frames`), taken during implementation, for review; D-80 (term "frame") and D-81 (name `skip_unchanged_frames`), a change after approval of Phases 1–3 asked for by the user and approved on 2026-12-09. Findings: F-042 (broadcast `await_completion` not supported by current VVCs), F-043 (two test errors in the first `scoreboard` run).
+Decisions in this increment: D-77 (Transaction Info content per command) and D-78 (no test for the log message of the repeat start), approved by the user on 2026-12-09; D-79 (receive loop for `skip_unchanged_frames`), taken during implementation and approved by the user on 2026-12-09; D-80 (term "frame") and D-81 (name `skip_unchanged_frames`), a change after approval of Phases 1–3 asked for by the user and approved on 2026-12-09. Findings: F-042 (broadcast `await_completion` not supported by current VVCs), F-043 (two test errors in the first `scoreboard` run).
+
+## 4. Integration and verification
+
+### 4.1 Shared files
+
+Scope per design 9.2 (D-53); pattern from the `p2l2_vip_mdio` merge `f866382d`.
+
+| File | Change | Verified with | Result |
+|------|--------|---------------|--------|
+| `uvvm_util/src/adaptations_pkg.vhd` | `-- XY2` block (Stage 5.1) | VIP compile, regression | PASS |
+| `script/component_list.txt` | `p2l2_vip_xy2` appended | `script/compile_all.sh nvc` and `ghdl` into a scratch folder | PASS (both) |
+| `misc/context/uvvm_all_context.vhd` | `library p2l2_vip_xy2; context p2l2_vip_xy2.vvc_context;` at the end | compile all, then `uvvm_support_context.vhd` and `uvvm_all_context.vhd` into `uvvm_context` | PASS (NVC, GHDL) |
+| `release/code_conventions/uvvm.yaml` | `'XY2_VVCT'` in `case_exceptions` | VSG run (4.5), YAML parse | PASS |
+| `versions.txt` | `p2l2_vip_xy2, version v1.0.0` at the end (matches `VERSION.TXT`) | review | PASS |
+| `vhdl_ls.toml` | `p2l2_vip_xy2.files` block | TOML parse, review | PASS |
+| `doc/source/index.rst`, `doc/source/vip_xy2.rst` | Phase 6 – Documentation | Sphinx build | NOT RUN (Phase 6) |
+
+### 4.2 Changes in this stage
+
+| File | Change | Why |
+|------|--------|-----|
+| `src/xy2_vvc.vhd` | Parameter `reference` of `receive_new_frame` renamed `reference_frame` (comment rewrapped) | GHDL's `-Wall` warns about the AMS-VHDL reserved word, and HDLRegression fails a compile on any GHDL warning (F-044) |
+| `src/xy2_vvc.vhd` | Separator comment before `end architecture` at indent 0 | VSG `comment_010` |
+| `src/xy2_bfm_pkg.vhd` | Parameter colons of `check_hold` aligned | VSG `procedure_410` |
+| `src/xy2_bfm_pkg.vhd` | `C_TYPE_BITS_LOW` replaces `C_FIRST_BIT - 2` (three places) | No magic numbers |
+| `tb/maintenance_tb/xy2_bfm_tb.vhd` | `C_WORD_TYPES_3_AXES`, `C_STATUS_3_AXES`: one argument per line | VSG `constant_014` |
+| `tb/maintenance_tb/xy2_vvc_th.vhd`, `xy2_vvc_tb.vhd` | Test-harness architecture `struct_vvc` renamed `struct` | VSG `architecture_025` (allowed names); `struct` as in most official harnesses (e.g. `uart_vvc_th`, `wishbone_th`, `axi_th`) |
+
+None of these changes behavior. The mutation results of increments 1–8 still apply; no new mutations run.
+
+### 4.3 Commands and results
+
+Tested state: `evidence/stage5_4/tested_state.txt` (HEAD `02c9ad96`, `git status --short`, SHA-256 of all VIP source, testbenches, scripts and the shared files).
+
+| Check | Command (from) | NVC 1.23.1 | GHDL 6.0.0 | Questa 2025.3 |
+|-------|----------------|------------|------------|---------------|
+| Compile all | `bash script/compile_all.sh <sim> <scratch>` (repo root) | PASS (`compile_all_nvc.log`) | PASS (`compile_all_ghdl.log`) | NOT RUN |
+| Context | `nvc -a --relaxed` / `ghdl -a -frelaxed` of `uvvm_support_context.vhd uvvm_all_context.vhd` into `uvvm_context` | PASS (`context_nvc.log`) | PASS (`context_ghdl.log`) | NOT RUN |
+| Full regression | `python3 ../script/maintenance_script/test.py -s <sim>` (`p2l2_vip_xy2/sim`) | PASS 31/31 (`regression_nvc.log`) | PASS 31/31 (`regression_ghdl.log`) | NOT RUN |
+| `.do` scripts (`compile_src.do`, `compile_bfm.do`) | run by `test.py` with Questa only | NOT APPLICABLE | NOT APPLICABLE | NOT RUN |
+
+Questa runs once at the very end (user, 2026-12-09); until then the Questa column and the `.do` script check stay NOT RUN.
+
+Notes:
+- NVC's compile of the VIP gives two `--relaxed` warnings (non-static default `shared_msg_id_panel`, non-protected `shared_xy2_vvc_transaction_info`), the same pattern as every official VIP.
+- GHDL: every test reports `sim_errors=31, sim_warnings=0` and PASS. The 31 lines are the UVVM license banner, printed by `report note` to stderr, which HDLRegression counts as error lines (F-045). The result itself comes from the line `>> Simulation SUCCESS: No mismatch between counted and expected serious alerts`, present in every test.
+
+### 4.4 Code and comments
+
+| Check | Result |
+|-------|--------|
+| References to workflow documents (`REQ-`, `D-`, `F-`, `Q-`, `U-`, `§`, "spec", "increment n", "arch") in `src/`, `tb/`, `script/` | none |
+| Generator placeholders (`USER_INPUT`, `TODO`, `FIXME`) | none |
+| Test case names | 31 descriptive `GC_TESTCASE` names, no numbered IDs |
+| Magic numbers in the source | `C_FIRST_BIT - 2` replaced (4.2); remaining literals are bit levels, loop starts, field widths in named constants, configuration defaults, and the framework's `-1` marker for `insert_delay` with a time |
+
+### 4.5 Lint
+
+VSG 3.29.0 with `evidence/stage5_4/uvvm_vsg329.yaml`: a copy of `release/code_conventions/uvvm.yaml` without the rules `file_500`, `interface_incomplete_type_declaration_501`, `type_mark_500`, which VSG 3.29 does not know (the shared file is unchanged apart from `XY2_VVCT`). Run over all 7 source files and 3 testbench files: every file reached "Phase 7 of 7", **0 violations** (`evidence/stage5_4/vsg.log`). The first run found 8 violations in 4 files, fixed per 4.2 (F-046).
+
+### 4.6 How to review manually
+
+Test cases that show best that the VVC works (all `xy2_vvc_tb`; link A: controller 1, scan head 2, passive scan head 3, 2 axes; link B: controller 4, scan head 5, 3 axes):
+
+| Test case | What is visible in the waveform / log |
+|-----------|----------------------------------------|
+| `transmit_and_receive` | `link_a`/`link_b`: SENDCK from time 0, SYNC high for 19 bit periods and low for one, 20 bits per channel changing on rising SENDCK edges; every word type; the scan heads return the same words |
+| `continuous_stream` | SYNC and channels `'0'` until every axis has sent a position, then the frames back to back and afterwards repeat frames of the last positions. Log line to look for: `Repeating (X: …, Y: …) until the next command` (`ID_BFM`, scope `XY2_VVC,1`/`XY2_VVC,4`), written once by `p_stream` when the repeat starts |
+| `status_commands` | `x_stat`/`y_stat`/`z_stat` change on falling SENDCK edges, half a period after the forward bit; status commands stay back to back with the transmits (20 periods between rising SYNC edges) |
+| `insert_gap` | SYNC low for exactly N + 1 bit periods between two frames; the next frame starts on a rising edge |
+| `stream_reception` | receive with `skip_unchanged_frames`: the log line `xy2_scan_head_receive()=> (X: …, Y: …), <n> repeated frames skipped.` once per returned position, not one line per frame |
+
+Run one test with a waveform (NVC and GHDL have no GUI here; `test.py` empties `sim/` after a passing run, so its output and any waveform are gone afterwards):
+
+```
+bash p2l2_vip_xy2/doc/evidence/stage5_4/wave_nvc.sh continuous_stream                     # xy2_vvc_tb
+bash p2l2_vip_xy2/doc/evidence/stage5_4/wave_nvc.sh status_transfer xy2_bfm_tb            # BFM testbench
+gtkwave /tmp/xy2_wave/continuous_stream.fst
+```
+
+The script (from the repository root or anywhere in it) compiles all of UVVM with `compile_all.sh nvc` into the output folder (default `/tmp/xy2_wave`), compiles the testbenches, runs the test with `--wave … --include='*'` (all signals, including VVC-internal ones) and keeps the log `nvc/<test case>_Log.txt`. Tried for `continuous_stream` and `status_transfer`: PASS, waveform written. With Questa, `python3 ../script/maintenance_script/test.py -s modelsim -tc xy2_vvc_tb.func.<test case> -g` from `p2l2_vip_xy2/sim` (not run yet).
+
+Signals for the wave window:
+- Lines: `/xy2_vvc_tb/link_a`, `/xy2_vvc_tb/link_b`, `/xy2_vvc_tb/link_c` (records with `sendck`, `sync`, `channel_x`, `channel_y`, `channel_z`, `x_stat`, `y_stat`, `z_stat`).
+- Controller stream: `/xy2_vvc_tb/i_test_harness/i_controller_a/stream_req` (frame the executor hands over), `stream_ack` (`idx` of the frame taken, received status), `stream_no_request`.
+- Scan-head status: `/xy2_vvc_tb/i_test_harness/i_scan_head_a/status_req`, `status_taken`.
+- Executor: `…/i_controller_a/executor_is_busy`, `last_cmd_idx_executed`, `terminate_current_cmd`.
+
+### 4.7 Open and not verified
+
+- Questa: compile, regression and the `.do` scripts NOT RUN until the very end.
+- Documentation (`doc/source/vip_xy2.rst`, index entry, `doc/xy2_*.html` redirects): Phase 6.
+- Implementation audit: Stage 5.5.

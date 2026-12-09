@@ -48,7 +48,7 @@ end entity xy2_vvc_th;
 --=================================================================================================
 -- Test harness architecture
 --=================================================================================================
-architecture struct_vvc of xy2_vvc_th is
+architecture struct of xy2_vvc_th is
 begin
 
   -----------------------------
@@ -149,4 +149,4 @@ begin
       xy2_vvc_if => link_c
     );
 
-end architecture struct_vvc;
+end architecture struct;
