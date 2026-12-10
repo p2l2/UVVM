@@ -3,8 +3,8 @@
 | Field | Value |
 |-------|-------|
 | Protocol | XY2-100 and its variants XY2-200 and XY2-100-E / XY2-200-E (serial interface from a scan controller to a galvanometer deflection system) |
-| Revision | 0.6 |
-| Status | Approved (2026-12-01); terminology entry "Frame" (rev 0.6) approved 2026-12-09 |
+| Revision | 0.7 |
+| Status | Approved (2026-12-01); terminology entry "Frame" (rev 0.6) approved 2026-12-09; XY2-100-E additions list (rev 0.7) approved 2026-12-10 |
 | Route | External documents (S1, S2, S4) and implementations (S3, S5) consolidated into one self-contained description; points the sources leave open were decided with the user |
 
 This document describes the protocol itself, independent of any verification component.
@@ -35,7 +35,7 @@ XY2-100 transfers position setpoints from a controller to a deflection system (s
 
 **XY2-200** is the same protocol with a clock of up to 4 MHz (S5). **XY2-100-E** and **XY2-200-E** (S4, S5) keep the signals, the 20-bit word length, the clock edges and the SYNC framing. They add:
 - an 18-bit position word and a command word towards the scan head (§4.2, §4.3);
-- selectable word formats on the status channels (§7.2);
+- serial status channels, one per axis, with selectable word formats (§7.2);
 - a third axis (Z).
 
 Each signal is a differential pair (`+`/`−`). This spec describes each signal as one single-ended logic level, active high: `1` means the `+` line is high relative to the `−` line. Converting between the differential pair and this logic level (line driver or receiver, or a swapped pair) belongs to the electrical layer, which is not part of this spec (§9).
@@ -178,3 +178,4 @@ Status words have no parity bit; the trailing bits are `0`.
 | 0.4 | 2026-12-01 | Open points decided with the user: parity over all bits before P (A-1), setup/hold from the falling edge (A-2), gaps allowed (A-5), duty cycle fixed per link (A-6), status sampled on rising edge and no status parity (A-7, A-8). Proposed: undefined word types and position meaning are device behavior (A-3, A-4). Q-1…Q-4 closed (no DUT source, no further sources, S4's second 16-bit type ignored, XY3-100 out of scope). | — |
 | 0.5 | 2026-12-01 | Bit numbering 19 down to 0 (bit 19 first); axis data signals renamed CHANNEL_X/Y/Z | approved by the user 2026-12-01 (incl. A-3/A-4 handling) |
 | 0.6 | 2026-12-09 | Terminology: "Frame" for one SYNC cycle across all channels (used by the VVC design instead of "word slot") | User, 2026-12-09 (Q-29) |
+| 0.7 | 2026-12-10 | Section 2: the list of XY2-100-E additions names the serial status channels themselves, not only their word formats (wording; no change in content) | User, 2026-12-10 |

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.16 |
-| State | Stage 5.5 – Implementation audit: audit fixes applied (section 5); full regression PASS on NVC and GHDL (31 test cases each); VSG 0 violations; Questa NOT RUN (only at the very end, by user decision). Stage 5.4 results (section 4) are for HEAD `43752bdc` |
-| Design | `xy2_100_vvc_design.md` rev 0.28 |
-| Base | `p2l2_vip_xy2` @ `02c9ad96` (increments 1–8 committed) + the Stage 5.4 changes in section 4.2 |
+| Revision | 0.18 |
+| State | Phase 6 – Documentation: `doc/source/vip_xy2.rst` written and built (section 6). Change after approval of Phase 3 – VVC architecture, D-84 (section 7): full regression PASS on NVC and GHDL (31 test cases each), VSG 0 violations, 4 of 4 mutations detected. Questa NOT RUN (only at the very end, by user decision) |
+| Design | `xy2_100_vvc_design.md` rev 0.30 |
+| Base | `p2l2_vip_xy2` @ `34bea9b2` (Stage 5.5 committed) + the Phase 6 files in section 6.1 + the D-84 changes in section 7.1 |
 
 ## 1. Skeleton
 
@@ -39,7 +39,7 @@ Applied after generation: the generator banner replaced by the Apache-2.0 header
 
 28 markers in total. Each is replaced in the increment that implements its part; none is deleted before.
 
-Not yet created (later stages): `script/maintenance_script/test.py` and the testbenches (Stage 5.2), `doc/xy2_bfm.html`, `doc/xy2_vvc.html` (Phase 6 – Documentation).
+Not created by the generator: `script/maintenance_script/test.py` and the testbenches (Stage 5.2), `doc/xy2_bfm.html`, `doc/xy2_vvc.html` (Phase 6 – Documentation).
 
 ### 1.3 Compile check
 
@@ -453,7 +453,7 @@ Scope per design 9.2 (D-53); pattern from the `p2l2_vip_mdio` merge `f866382d`.
 | `release/code_conventions/uvvm.yaml` | `'XY2_VVCT'` in `case_exceptions` | VSG run (4.5), YAML parse | PASS |
 | `versions.txt` | `p2l2_vip_xy2, version v1.0.0` at the end (matches `VERSION.TXT`) | review | PASS |
 | `vhdl_ls.toml` | `p2l2_vip_xy2.files` block | TOML parse, review | PASS |
-| `doc/source/index.rst`, `doc/source/vip_xy2.rst` | Phase 6 – Documentation | Sphinx build | NOT RUN (Phase 6) |
+| `doc/source/index.rst`, `doc/source/vip_xy2.rst` | `vip_xy2.rst` after `vip_wishbone.rst` in the toctree; new page (Phase 6) | Sphinx build into a scratch folder | PASS, 0 warnings (section 6) |
 
 ### 4.2 Changes in this stage
 
@@ -529,7 +529,6 @@ Signals for the wave window:
 ### 4.7 Open and not verified
 
 - Questa: compile, regression and the `.do` scripts NOT RUN until the very end.
-- Documentation (`doc/source/vip_xy2.rst`, index entry, `doc/xy2_*.html` redirects): Phase 6.
 - Implementation audit: done, see section 5 and `xy2_100_vvc_implementation_audit.md`.
 
 ## 5. Implementation audit fixes
@@ -582,3 +581,71 @@ the restructured code, on scratch copies with NVC: **16 detected**.
 | Missing-edge alert silent; last-bit wait skipped | `transmit_without_clock`; 12 test cases |
 | Received status missing in Transaction Info | `framework_methods` |
 | **Survives:** an invalid stream command does not report "no request" to `p_stream` | Equivalent: whatever follows an invalid command reports in the same time step (the next fetch of a non-stream command, a valid request, or the empty-queue check at the top of the executor loop), so `p_stream` never waits past that time step. The clause stays as the explicit statement of the rule |
+
+## 6. Documentation
+
+### 6.1 Files
+
+| File | Content |
+|------|---------|
+| `doc/source/vip_xy2.rst` (new) | "P2L2 VIP XY2-100", layout of `vip_gpio.rst`/`vip_spi.rst`/`vip_mdio.rst`: BFM (signal record, types, constants, configuration record, 6 procedures and functions, word functions, local overloads, compilation), Additional Documentation (protocol summary, protocol checks, error injection, terms), VVC (generics, signals, configuration and status record, 7 methods, activity watchdog, Transaction Info, scoreboard, compile order, SENDCK generation, continuous stream, status channels, error injection) |
+| `doc/source/index.rst` | `vip_xy2.rst` after `vip_wishbone.rst` |
+| `p2l2_vip_xy2/doc/xy2_bfm.html`, `xy2_vvc.html` (new) | Redirects to `vip_xy2.html#bfm` / `#vvc`, copied from `bitvis_vip_spi/doc/` with the names changed. They point into the tracked `doc/build/html/`, which is not rebuilt here (upstream's "html gen" commit does that after a merge, as `5dcf5a2a` did for MDIO), so they resolve only after that commit |
+
+Not documented, as in the official VIP documentation: the parameter `parent_msg_id_panel` (for parent HVVCs only) and
+`set_global_vvc_transaction_info`/`reset_vvc_transaction_info` (framework internals, described in `vvc_framework.rst`).
+`data_routing` after `msg` (design 4.13) is stated in the VVC method notes.
+
+### 6.2 Commands and results
+
+Tested state: `evidence/phase6/tested_state.txt` (HEAD `34bea9b2` + the Phase 6 files + the D-84 changes, hashes of
+the rst, the index, the VIP source and the check scripts). The checks below were rerun after D-84 (section 7).
+
+| Check | Command | Result |
+|-------|---------|--------|
+| Sphinx build | `make html BUILDDIR=<scratch>` in `doc/` | PASS, 0 warnings; baseline before the change 0 warnings (`sphinx_baseline.log`, `sphinx_build.log`); tracked `doc/build/` unchanged |
+| API coverage | `python3 evidence/phase6/api_coverage.py` | PASS, 22 of 22 public subprograms and overloads: object class, name, direction and type of every parameter, optional parameters, return type (`api_coverage.log`) |
+| API-coverage self-check | 8 scratch copies of the rst, one seeded error each (parameter type, direction, class, missing brackets, function parameter type, return type, missing section, `init_xy2_if_signals` return type) | all 8 detected (`seeded_checks.log`) |
+| Example coverage | `python3 evidence/phase6/check_doc_examples.py` | PASS, 22 example blocks (16 `-- Examples:` blocks, 6 literal blocks), 86 of 86 code lines in the doc-examples testbench (`check_doc_examples.log`); a seeded change in each kind of block detected |
+| Doc-examples testbench | `bash evidence/phase6/run_doc_examples.sh <sim>` | NVC PASS, GHDL PASS: compile, run, 0 alerts, scoreboard 2 matches per instance (`doc_examples_nvc.log`, `doc_examples_ghdl.log`); Questa NOT RUN (very end) |
+
+The doc-examples testbench `evidence/phase6/xy2_doc_examples_tb.vhd` runs every example in one scenario: a BFM link
+(controller and scan-head process, SENDCK from `clock_generator`) and a VVC link (instances 1 and 2 as in the
+instantiation example). The rendered page is kept in `evidence/phase6/html/vip_xy2.html`.
+
+### 6.3 Documentation and code
+
+Reading the draft back against the source found three statements that were less exact than the code (F-054); they were
+reworded. At the user's request, the page was then rewritten in shorter, simpler sentences, without changing what it
+states; the frame start is defined once in the protocol summary and used for every statement about which frame a
+procedure takes. No code/specification mismatch was found, and no code was changed in this phase.
+
+## 7. Change after approval: clock-configuration check (D-84)
+
+Change after approval of Phase 3 – VVC architecture, from a user question about the clock fields in `bfm_config`
+(F-055).
+
+### 7.1 Changes
+
+| File | Change |
+|------|--------|
+| `src/xy2_bfm_pkg.vhd` | Private `clock_config_is_valid`: `TB_ERROR` for `clock_period <= 0 ns` or `clock_period_margin < 0 ns`; called first in `xy2_scan_head_receive`, `xy2_scan_head_expect` and `xy2_scan_head_transmit_status`, which then return at once. Declaration comments name the new `TB_ERROR` |
+| `src/xy2_vvc.vhd` | `receive_new_frame` (receive with `skip_unchanged_frames`) raises its timeout alert only after a real timeout, not when the BFM rejected the call at once |
+| `tb/maintenance_tb/xy2_bfm_tb.vhd` | `clock_period_check`: receive, expect and transmit-status with `clock_period` 0 ns and with `clock_period_margin` -1 ns, each `TB_ERROR`, return at once, status lines not driven |
+| `tb/maintenance_tb/xy2_vvc_tb.vhd` | `stream_reception`: VVC receive with `skip_unchanged_frames` and `clock_period` 0 ns raises only `TB_ERROR` and completes at once |
+| `doc/source/vip_xy2.rst` | The new `TB_ERROR` in the three scan-head BFM procedures |
+
+### 7.2 Commands and results
+
+Tested state: `evidence/change_f055/tested_state.txt` (HEAD `34bea9b2` + uncommitted files; VIP source and
+testbenches hashed).
+
+| Check | Command | Result |
+|-------|---------|--------|
+| Regression NVC | `python3 ../script/maintenance_script/test.py -s nvc` in `sim/` | PASS, 31 of 31 (`evidence/change_f055/regression_nvc.log`) |
+| Regression GHDL | `python3 ../script/maintenance_script/test.py -s ghdl` in `sim/` | PASS, 31 of 31 (`evidence/change_f055/regression_ghdl.log`) |
+| VSG | VSG 3.29.0 with `evidence/stage5_4/uvvm_vsg329.yaml`, 7 source and 3 testbench files | 0 violations (`evidence/change_f055/vsg.log`) |
+| Mutations | `bash evidence/change_f055/run_mutations.sh <scratch>` (NVC) | 4 of 4 detected: check removed (`clock_period_check`, `stream_reception`), margin part removed, transmit-status check removed (`clock_period_check`), false timeout alert back (`stream_reception`) (`mutation_summary.txt`) |
+| Documentation | Sphinx, API coverage, example coverage, doc-examples testbench (section 6.2) | PASS: 0 warnings, 22 of 22, 86 of 86, NVC and GHDL PASS |
+| Questa | — | NOT RUN (very end) |
+

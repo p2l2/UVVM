@@ -51,6 +51,7 @@ UVVM consists currently of the following elements:
    vip_spi.rst
    vip_uart.rst
    vip_wishbone.rst
+   vip_xy2.rst
    tool_compatibility.rst
    fusesoc.rst
    faq.rst
