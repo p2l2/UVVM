@@ -660,6 +660,8 @@ begin
       variable v_repeating      : boolean          := false; -- repeat frames sent since the last requested frame
       variable v_at_boundary    : boolean          := false; -- a status frame has ended at the current frame boundary
       variable v_request_idx    : natural;
+      -- copy of stream_req: a signal passed to a BFM procedure that waits may change during the call on some simulators
+      variable v_request        : t_stream_request;
       variable v_status         : t_xy2_received_axis_words;
       variable v_words          : t_xy2_axis_words; -- words of a receive-status repeat frame
       variable v_sent           : boolean;
@@ -753,53 +755,54 @@ begin
         end if;
         v_at_boundary := false;
         if stream_req.idx /= stream_ack.idx then
-          v_request_idx := stream_req.idx;
+          v_request     := stream_req;
+          v_request_idx := v_request.idx;
           v_status      := C_NOTHING_RECEIVED;
           v_words       := (others => C_XY2_NO_WORD);
           v_sent        := true;
-          case stream_req.cmd.operation is
+          case v_request.cmd.operation is
             when CONTROLLER_INSERT_GAP =>
-              send_gap(stream_req);
+              send_gap(v_request);
             when CONTROLLER_TRANSMIT_AND_RECEIVE_STATUS =>
-              xy2_controller_transmit_and_receive_status(words        => stream_req.cmd.words,
+              xy2_controller_transmit_and_receive_status(words        => v_request.cmd.words,
                                                          status       => v_status,
-                                                         msg          => format_msg(stream_req.cmd),
+                                                         msg          => format_msg(v_request.cmd),
                                                          xy2_if       => xy2_vvc_if,
                                                          scope        => C_SCOPE,
-                                                         msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
-                                                         config       => stream_req.config);
-              remember_positions(stream_req.cmd.words);
+                                                         msg_id_panel => get_msg_id_panel(v_request.cmd, vvc_config),
+                                                         config       => v_request.config);
+              remember_positions(v_request.cmd.words);
             when CONTROLLER_RECEIVE_STATUS =>
               -- A repeat frame that returns its status
               if stream_has_started then
                 v_words := v_last_positions;
                 xy2_controller_transmit_and_receive_status(words        => v_last_positions,
                                                            status       => v_status,
-                                                           msg          => format_msg(stream_req.cmd),
+                                                           msg          => format_msg(v_request.cmd),
                                                            xy2_if       => xy2_vvc_if,
                                                            scope        => C_SCOPE,
-                                                           msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
-                                                           config       => stream_req.config);
+                                                           msg_id_panel => get_msg_id_panel(v_request.cmd, vvc_config),
+                                                           config       => v_request.config);
                 v_repeating := false;
               else
-                alert(TB_ERROR, to_string(stream_req.cmd.proc_call) & "=> No frames yet: the stream starts once every " &
-                      "axis in use has sent a position word. Nothing received." & add_msg_delimiter(format_msg(stream_req.cmd)),
+                alert(TB_ERROR, to_string(v_request.cmd.proc_call) & "=> No frames yet: the stream starts once every " &
+                      "axis in use has sent a position word. Nothing received." & add_msg_delimiter(format_msg(v_request.cmd)),
                       C_SCOPE);
                 v_sent := false;
               end if;
             when others =>
-              xy2_controller_transmit(words        => stream_req.cmd.words,
-                                      msg          => format_msg(stream_req.cmd),
+              xy2_controller_transmit(words        => v_request.cmd.words,
+                                      msg          => format_msg(v_request.cmd),
                                       xy2_if       => xy2_vvc_if,
                                       scope        => C_SCOPE,
-                                      msg_id_panel => get_msg_id_panel(stream_req.cmd, vvc_config),
-                                      config       => stream_req.config);
-              remember_positions(stream_req.cmd.words);
+                                      msg_id_panel => get_msg_id_panel(v_request.cmd, vvc_config),
+                                      config       => v_request.config);
+              remember_positions(v_request.cmd.words);
           end case;
           stream_ack <= (idx => v_request_idx, status => v_status, words => v_words, sent => v_sent);
           -- A status frame returns at the next frame boundary, before the executor can post its next request: wait for
           -- that request, or for the executor's report that none follows, without letting time pass
-          if is_status_operation(stream_req.cmd.operation) and to_x01(xy2_vvc_if.sendck) = '1' and
+          if is_status_operation(v_request.cmd.operation) and to_x01(xy2_vvc_if.sendck) = '1' and
              xy2_vvc_if.sendck'last_event = 0 ns then
             wait until stream_req.idx /= v_request_idx or stream_no_request = v_request_idx;
             v_at_boundary := true;
@@ -826,6 +829,9 @@ begin
       variable v_config          : t_xy2_bfm_config;
       variable v_rejected        : boolean := false;  -- default status reported as invalid
       variable v_rejected_status : t_xy2_axis_words;
+      -- copy of status_req.cmd: a signal passed to a BFM procedure that waits may change during the call on some
+      -- simulators, and the executor arms the next status during this frame
+      variable v_status_cmd      : t_vvc_cmd_record;
     begin
       xy2_vvc_if.x_stat <= '0';
       xy2_vvc_if.y_stat <= '0';
@@ -839,12 +845,13 @@ begin
           v_config.id_for_bfm_wait := ID_NEVER;
           if status_req.idx /= status_taken then
             status_taken <= status_req.idx;
-            xy2_scan_head_transmit_status(status         => status_req.cmd.words,
-                                          msg            => format_msg(status_req.cmd),
+            v_status_cmd := status_req.cmd;
+            xy2_scan_head_transmit_status(status         => v_status_cmd.words,
+                                          msg            => format_msg(v_status_cmd),
                                           xy2_if         => xy2_vvc_if,
                                           terminate_loop => no_terminate,
                                           scope          => C_SCOPE,
-                                          msg_id_panel   => get_msg_id_panel(status_req.cmd, vvc_config),
+                                          msg_id_panel   => get_msg_id_panel(v_status_cmd, vvc_config),
                                           config         => v_config);
           elsif status_is_raw(v_config.default_status) then
             v_rejected          := false;

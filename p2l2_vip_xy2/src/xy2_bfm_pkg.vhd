@@ -269,7 +269,8 @@ package xy2_bfm_pkg is
   -- While it runs, it also checks the lines, each with its own severity in config (NO_ALERT switches a check off):
   -- - clock period: a rising-to-rising SENDCK time shorter than clock_period - clock_period_margin, or no rising edge
   --   within clock_period + clock_period_margin after the last one (or after the call): a stopped clock or a too long
-  --   period, reported when the limit has passed, once per stop;
+  --   period, reported when the limit has passed, once per stop. A clock that has not started yet (SENDCK unchanged
+  --   since time 0) is not checked until its first rising edge;
   -- - setup/hold: SYNC or a channel in use changing less than setup_time before or less than hold_time after a
   --   falling SENDCK edge (the hold window of the edge where the call returns is not checked);
   -- - gap: SYNC low for more than clock_period + clock_period_margin before a word, after SYNC was high (also when
@@ -724,6 +725,7 @@ package body xy2_bfm_pkg is
   type t_line_checks is record
     last_rise       : time;    -- last rising SENDCK edge, or the call if SENDCK was not high then
     last_rise_known : boolean; -- last_rise is an edge, so the next period can be measured
+    clock_started   : boolean; -- SENDCK has changed: before the call or since; the clock-stop check runs only then
     clock_stopped   : boolean; -- the clock-stop alert was raised; cleared by the next rising edge
     last_fall       : time;    -- last falling SENDCK edge, whose hold window is checked at last_fall + hold_time
     hold_pending    : boolean;
@@ -770,14 +772,15 @@ package body xy2_bfm_pkg is
     signal   xy2_if : in  t_xy2_if;
     constant config : in  t_xy2_bfm_config
   ) is
-    variable v_checks : t_line_checks := (last_rise => now, last_rise_known => false, clock_stopped => false,
-                                          last_fall => now, hold_pending => false, setup_violated => false,
-                                          sync_fall => now, after_frame => false);
+    variable v_checks : t_line_checks := (last_rise => now, last_rise_known => false, clock_started => false,
+                                          clock_stopped => false, last_fall => now, hold_pending => false,
+                                          setup_violated => false, sync_fall => now, after_frame => false);
   begin
     -- only real edges: 'last_event is time'high before the first event, and at time 0 SENDCK may go from 'U' or 'Z'
     -- to '0'
     if xy2_if.sendck'last_event <= now and to_x01(xy2_if.sendck'last_value) /= to_x01(xy2_if.sendck) and
        to_x01(xy2_if.sendck'last_value) /= 'X' then
+      v_checks.clock_started := true;
       if to_x01(xy2_if.sendck) = '1' then
         v_checks.last_rise       := now - xy2_if.sendck'last_event;
         v_checks.last_rise_known := true;
@@ -858,6 +861,7 @@ package body xy2_bfm_pkg is
     end if;
     checks.last_rise       := now;
     checks.last_rise_known := true;
+    checks.clock_started   := true;
     checks.clock_stopped   := false;
   end procedure check_period;
 
@@ -879,7 +883,7 @@ package body xy2_bfm_pkg is
     constant config    : in    t_xy2_bfm_config
   ) is
   begin
-    if not checks.clock_stopped and now > clock_stop_limit(checks, config) then
+    if checks.clock_started and not checks.clock_stopped and now > clock_stop_limit(checks, config) then
       alert(config.clock_period_severity, proc_call & "=> SENDCK stopped or period too long: no rising edge within " &
             to_string(config.clock_period + config.clock_period_margin, ns) & " (clock_period " &
             to_string(config.clock_period, ns) & " + clock_period_margin)." & add_msg_delimiter(msg), scope);
@@ -899,7 +903,7 @@ package body xy2_bfm_pkg is
     if checks.hold_pending then
       v_time := minimum(v_time, checks.last_fall + config.hold_time);
     end if;
-    if not checks.clock_stopped then
+    if checks.clock_started and not checks.clock_stopped then
       v_time := minimum(v_time, clock_stop_limit(checks, config) + std.env.resolution_limit);
     end if;
     return v_time;
@@ -949,7 +953,7 @@ package body xy2_bfm_pkg is
     words := (others => C_XY2_NO_RECEIVED_WORD);
     init_line_checks(v_checks, xy2_if, config);
     -- Each SENDCK edge until the frame has ended. terminate_loop ends only the wait for bit 19; a started frame is
-    -- always completed.
+    -- completed unless the deadline passes first (e.g. SYNC stuck high or SENDCK stopped).
     loop
       wait until rising_edge(xy2_if.sendck) or falling_edge(xy2_if.sendck) or terminate_loop = '1'
         for next_check_time(v_checks, deadline, config) - now;

@@ -125,5 +125,5 @@ if { [string equal -nocase $simulator "modelsim"] } {
 # Compile BFM file
 #------------------------------------------------------
 echo "\nCompiling $lib_name BFM source\n"
-echo "eval vcom  $compdirectives  $source_path/src/spi_bfm_pkg.vhd"
-eval vcom  $compdirectives  $source_path/src/spi_bfm_pkg.vhd
+echo "eval vcom  $compdirectives  $source_path/src/xy2_bfm_pkg.vhd"
+eval vcom  $compdirectives  $source_path/src/xy2_bfm_pkg.vhd

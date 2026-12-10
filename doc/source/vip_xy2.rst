@@ -291,6 +291,10 @@ VVC, num_axes and status_enabled are set by the generics GC_NUM_AXES and GC_STAT
 
 * Severity elements switch their check off with NO_ALERT.
 * setup_time, hold_time and clock_period_margin are requirements: 0 ns is a requirement of zero, not "off".
+* The defaults are for XY2-100 at 2 MHz. For a faster clock (e.g. 4 or 10 MHz), set clock_period and clock_high_time
+  on the controller (it generates SENDCK) and on the scan head (its checks use them). Also set hold_time to at most
+  half the clock period: the controller changes the lines half a period after the falling edge. At 10 MHz, the default
+  hold_time of 100 ns raises a hold alert on every bit.
 
 Methods
 ==================================================================================================================================
@@ -481,7 +485,8 @@ xy2_scan_head_expect()
 Receives frames as :ref:`xy2_scan_head_receive_bfm` does, until one matches words_exp. Then reports the result.
 
 * A frame matches when, on each of the config.num_axes axes, the word type and value equal words_exp.
-* A parity error is reported by its own alert, not as a mismatch.
+* A parity error is reported by its own alert, not as a mismatch: a word with a parity error keeps its type and value,
+  so it matches. If config.word_error_severity is NO_ALERT, a parity error is not reported at all.
 * A frame with a framing error is RAW on every axis (see :ref:`t_xy2_received_word <t_xy2_received_word>`). So it does
   not match expected position or command words.
 * A match is logged with config.id_for_bfm.
@@ -629,7 +634,8 @@ Word functions
 Build words with these functions, not with record aggregates.
 
 * The position and command functions take a std_ulogic_vector up to the width of their field. A shorter value is
-  zero-extended. A longer value raises a TB_ERROR.
+  zero-extended. A longer value raises a TB_ERROR, even if its extra bits are '0'. The length of the vector counts,
+  not its value: x"20000" has 20 bits, so use 18x"20000" for an 18-bit position.
 * xy2_raw() takes exactly 20 bits. The bits of a RAW word are sent from bit 19 down, so zero-extending them would
   shift them.
 
@@ -781,6 +787,18 @@ Protocol checks
 receive and expect commands. Each check has its own severity in :ref:`t_xy2_bfm_config`. NO_ALERT switches a check
 off.
 
+.. note::
+
+    The checks run **only while** a scan-head receive or expect runs. Between two calls, nothing is checked: a stopped
+    clock, a gap or a wrong frame there raises no alert.
+
+    To check a link for a whole test, keep a receive running all the time:
+
+    * Queue the VVC's receive or expect commands back to back. The VVC runs queued commands without a pause, so the
+      next command checks the lines from where the last one returned.
+    * A receive with skip_unchanged_frames checks every repeat frame it skips. One such receive covers a DUT that
+      repeats its positions until the next change.
+
 +------------------------+----------------------------+-------------------------------------------------------------------------------+
 | Check                  | Severity                   | Raises an alert when                                                          |
 +========================+============================+===============================================================================+
@@ -800,6 +818,10 @@ off.
 |                        |                            | Or no rising edge comes within clock_period + clock_period_margin after the   |
 |                        |                            | previous one (or after the call). This covers a stopped clock and a too long  |
 |                        |                            | period. It is reported once, when the limit has passed.                       |
+|                        |                            |                                                                               |
+|                        |                            | If SENDCK has not changed since time 0 (the clock has not started yet, e.g.   |
+|                        |                            | the DUT is in reset), this check starts at the first rising edge. A clock     |
+|                        |                            | that never starts is reported by the timeout.                                 |
 +------------------------+----------------------------+-------------------------------------------------------------------------------+
 | Setup and hold         | setup_hold_severity        | SYNC or a channel in use changes less than setup_time before a falling SENDCK |
 |                        |                            | edge, or less than hold_time after it. The hold time after the last edge      |
@@ -818,7 +840,8 @@ xy2_controller_transmit() and xy2_controller_transmit_and_receive_status():
 * word(axis).invert_parity: the parity bit of that axis is inverted.
 * word(axis).replace_type_bits and type_bits: for POSITION_16 and COMMAND words, bits 19..17 are replaced by
   type_bits. For a POSITION_18 word, only bit 19 is replaced, by type_bits(2). The parity bit is computed over the
-  bits actually sent. If invert_parity is also set, it is then inverted.
+  bits actually sent, with the rule of the word's own type (odd for POSITION_18, even otherwise). If invert_parity is
+  also set, it is then inverted.
 * Word errors do not apply to a RAW word, because a RAW word already is the line pattern. Setting a word error for an
   axis with a RAW word raises a TB_ERROR. To send any other bit pattern, use a RAW word.
 * sync_high_bit_periods = M (other than 19): SYNC is high for M bit periods and then low for one. The channels send
@@ -1066,7 +1089,7 @@ Methods
 xy2_controller_transmit()
 ----------------------------------------------------------------------------------------------------------------------------------
 Adds a transmit command to the XY2 VVC executor queue, which will run as soon as all preceding commands have completed.
-When the command runs, the VVC sends the frame at the next frame boundary, with the BFM
+When the command runs, the VVC sends the frame at the next frame boundary (see :ref:`xy2_vvc_stream`), with the BFM
 :ref:`xy2_controller_transmit_bfm` procedure.
 
 * Queued transmits are sent back to back.
@@ -1269,7 +1292,8 @@ The received words will not be returned in this procedure call since it is non-b
 they will be stored in the VVC for a potential future fetch (see example with fetch_result below). If data_routing is
 set to TO_SB, the type and value of the words will be sent to the XY2 VVC dedicated scoreboard where they will be
 checked against the expected value (provided by the testbench). A receive that gets no frame (timeout or terminate)
-sends nothing to the scoreboard. Its own alert reports it.
+sends nothing to the scoreboard. Its own alert reports it. A word with a parity error keeps its type and value, so it
+matches the expected word in the scoreboard. Only the word-error alert reports the parity error.
 
 **skip_unchanged_frames**: while a controller has nothing new to send, it repeats the last positions. So many frames on
 the line are equal. With shared_xy2_vvc_config(idx).skip_unchanged_frames = true, a receive skips every frame that is
@@ -1579,7 +1603,7 @@ A controller instance generates SENDCK from time 0 until the end of the simulati
   and the VVC does not wait for the end of a frame to apply a change.
 * A pair is valid when 0 ns < clock_high_time < clock_period. An invalid pair raises a TB_ERROR, and SENDCK keeps the
   last valid values. The TB_ERROR is raised once, until the configuration changes again.
-* If GC_XY2_CONFIG is invalid, SENDCK uses the values of C_XY2_BFM_CONFIG_DEFAULT.
+* If GC_XY2_CONFIG is invalid, SENDCK uses the values of C_XY2_BFM_CONFIG_DEFAULT, and a TB_ERROR is raised.
 * insert_delay() with a number of cycles waits that many times bfm_config.clock_period.
 
 .. _xy2_vvc_stream:

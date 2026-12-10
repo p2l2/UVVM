@@ -102,6 +102,12 @@ architecture func of xy2_bfm_tb is
 
   constant C_TIMEOUT         : time := 50 us; -- receive timeout in receive_timeout, five frames
   constant C_EXPECT_TIMEOUT  : time := 20 us; -- expect's own timeout, shorter than C_TIMEOUT
+  -- setup/hold limits of the default config, and the step just inside or outside a limit in setup_hold_check
+  constant C_SETUP_TIME      : time := C_XY2_BFM_CONFIG_DEFAULT.setup_time;
+  constant C_HOLD_TIME       : time := C_XY2_BFM_CONFIG_DEFAULT.hold_time;
+  constant C_LIMIT_STEP      : time := 1 ns;
+  -- SENDCK starts this late in clock_period_check, as from a DUT that leaves reset; longer than one period
+  constant C_LATE_CLOCK_START : time := 10 * C_CLOCK_PERIOD;
 
   constant C_NO_WORD_ERROR : t_xy2_word_error := C_XY2_NO_ERROR_INJECTION.word(AXIS_X);
 
@@ -436,7 +442,7 @@ begin
     xy2_if.channel_x <= '0';
     xy2_if.channel_y <= '0';
     xy2_if.channel_z <= '0';
-    clock_enable     <= true;
+    clock_enable     <= GC_TESTCASE /= "clock_period_check"; -- this test starts SENDCK itself, late
 
     --============================================================================================================================
     if GC_TESTCASE = "transmit_and_receive_word_types" then
@@ -715,6 +721,11 @@ begin
 
     --============================================================================================================================
     elsif GC_TESTCASE = "clock_period_check" then
+      log(ID_LOG_HDR, "SENDCK starting after the scan head's receive call raises no clock alert", C_SCOPE);
+      barrier("clock not started");
+      wait for C_LATE_CLOCK_START;
+      clock_enable <= true;
+      transmit(C_FRAME_A, "first frame after SENDCK started");
       log(ID_LOG_HDR, "A gap with the clock running raises no clock alert", C_SCOPE);
       barrier("gap");
       wait for 5 * C_CLOCK_PERIOD;
@@ -752,17 +763,22 @@ begin
       transmit(C_FRAME_A, "data on the rising edge");
       barrier("setup within the limit");
       wait until falling_edge(xy2_if.sendck);
-      wait for C_CLOCK_PERIOD - 70 ns;  -- 70 ns before the next falling edge: more than setup_time, less than hold_time
+      wait for C_CLOCK_PERIOD - C_SETUP_TIME; -- exactly setup_time before the next falling edge
       xy2_if.channel_x <= not xy2_if.channel_x;
       transmit(C_FRAME_A, "after a change within the setup limit");
       barrier("setup on channel X");
       wait until falling_edge(xy2_if.sendck);
-      wait for C_CLOCK_PERIOD - 20 ns;  -- 20 ns before the next falling edge
+      wait for C_CLOCK_PERIOD - (C_SETUP_TIME - C_LIMIT_STEP); -- just less than setup_time before the next falling edge
       xy2_if.channel_x <= not xy2_if.channel_x;
       transmit(C_FRAME_A, "after a setup violation");
+      barrier("hold within the limit");
+      wait until falling_edge(xy2_if.sendck);
+      wait for C_HOLD_TIME;             -- exactly hold_time after the falling edge
+      xy2_if.channel_y <= not xy2_if.channel_y;
+      transmit(C_FRAME_A, "after a change within the hold limit");
       barrier("hold on channel Y");
       wait until falling_edge(xy2_if.sendck);
-      wait for 70 ns;                   -- less than hold_time, more than setup_time
+      wait for C_HOLD_TIME - C_LIMIT_STEP; -- just less than hold_time after the falling edge
       xy2_if.channel_y <= not xy2_if.channel_y;
       transmit(C_FRAME_A, "after a hold violation");
       barrier("setup on SYNC");
@@ -785,6 +801,10 @@ begin
       barrier("gap");
       wait for 3 * C_CLOCK_PERIOD;
       transmit(C_FRAME_A, "after a gap");
+      barrier("gap of one bit period");
+      transmit(C_FRAME_A, "before the gap");
+      wait for C_CLOCK_PERIOD;          -- SYNC low for two bit periods, one more than back to back
+      transmit(C_FRAME_B, "after a gap of one bit period");
       barrier("SYNC fell before the call");
       transmit(C_FRAME_B, "before the call");
       wait for C_FRAME_TIME;
@@ -1191,6 +1211,10 @@ begin
 
     --============================================================================================================================
     elsif GC_TESTCASE = "clock_period_check" then
+      barrier("clock not started");
+      receive("called before SENDCK started");
+      check_alerts("receive called before SENDCK started");
+      check_received(C_FRAME_A, "first frame after SENDCK started");
       barrier("gap");
       receive("after a gap");
       check_received(C_FRAME_A, "after a gap");
@@ -1253,6 +1277,9 @@ begin
       receive("after a setup violation");
       check_alerts("setup on channel X");
       check_received(C_FRAME_A, "after a setup violation");
+      barrier("hold within the limit");
+      receive("after a change within the hold limit");
+      check_alerts("hold within the limit");
       barrier("hold on channel Y");
       increment_expected_alerts_and_stop_limit(ERROR, 1);
       receive("after a hold violation");
@@ -1281,6 +1308,14 @@ begin
       receive("after a gap");
       check_alerts("gap");
       check_received(C_FRAME_A, "after a gap");
+      barrier("gap of one bit period");
+      v_config.gap_severity := NO_ALERT;  -- the frame before follows the gap of the step before
+      receive("before the gap");
+      v_config.gap_severity := ERROR;
+      increment_expected_alerts_and_stop_limit(ERROR, 1);
+      receive("after a gap of one bit period");
+      check_alerts("gap of one bit period");
+      check_received(C_FRAME_B, "after a gap of one bit period");
       barrier("SYNC fell before the call");
       -- called in the gap after the first frame
       wait for C_FRAME_TIME + 2 * C_CLOCK_PERIOD;

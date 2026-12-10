@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| Revision | 0.18 |
-| State | Phase 6 – Documentation: `doc/source/vip_xy2.rst` written and built (section 6). Change after approval of Phase 3 – VVC architecture, D-84 (section 7): full regression PASS on NVC and GHDL (31 test cases each), VSG 0 violations, 4 of 4 mutations detected. Questa NOT RUN (only at the very end, by user decision) |
-| Design | `xy2_100_vvc_design.md` rev 0.30 |
-| Base | `p2l2_vip_xy2` @ `34bea9b2` (Stage 5.5 committed) + the Phase 6 files in section 6.1 + the D-84 changes in section 7.1 |
+| Revision | 0.19 |
+| State | Phase 6 – Documentation: `doc/source/vip_xy2.rst` written and built (section 6). Change after approval of Phase 3 – VVC architecture, D-84 (section 7): full regression PASS on NVC and GHDL (31 test cases each), VSG 0 violations, 4 of 4 mutations detected. Release-audit fixes (section 8): full regression PASS on NVC, GHDL and Questa (31 test cases each), `.do` scripts PASS on Questa, VSG 0 violations, 4 of 4 mutations detected |
+| Design | `xy2_100_vvc_design.md` rev 0.31 |
+| Base | `p2l2_vip_xy2` @ `34bea9b2` (Stage 5.5 committed) + the Phase 6 files in section 6.1 + the D-84 changes in section 7.1; committed as `17cea422`, `2d9b179b`; + the release-audit fixes in section 8.1 (uncommitted) |
 
 ## 1. Skeleton
 
@@ -477,9 +477,9 @@ Tested state: `evidence/stage5_4/tested_state.txt` (HEAD `02c9ad96`, `git status
 | Compile all | `bash script/compile_all.sh <sim> <scratch>` (repo root) | PASS (`compile_all_nvc.log`) | PASS (`compile_all_ghdl.log`) | NOT RUN |
 | Context | `nvc -a --relaxed` / `ghdl -a -frelaxed` of `uvvm_support_context.vhd uvvm_all_context.vhd` into `uvvm_context` | PASS (`context_nvc.log`) | PASS (`context_ghdl.log`) | NOT RUN |
 | Full regression | `python3 ../script/maintenance_script/test.py -s <sim>` (`p2l2_vip_xy2/sim`) | PASS 31/31 (`regression_nvc.log`) | PASS 31/31 (`regression_ghdl.log`) | NOT RUN |
-| `.do` scripts (`compile_src.do`, `compile_bfm.do`) | run by `test.py` with Questa only | NOT APPLICABLE | NOT APPLICABLE | NOT RUN |
+| `.do` scripts (`compile_src.do`, `compile_bfm.do`) | run by `test.py` with Questa only | NOT APPLICABLE | NOT APPLICABLE | see section 8 |
 
-Questa runs once at the very end (user, 2026-12-09); until then the Questa column and the `.do` script check stay NOT RUN.
+Questa ran once at the very end (user, 2026-12-09), in Phase 7 – Release-readiness audit: see section 8.
 
 Notes:
 - NVC's compile of the VIP gives two `--relaxed` warnings (non-static default `shared_msg_id_panel`, non-protected `shared_xy2_vvc_transaction_info`), the same pattern as every official VIP.
@@ -518,7 +518,7 @@ bash p2l2_vip_xy2/doc/evidence/stage5_4/wave_nvc.sh status_transfer xy2_bfm_tb  
 gtkwave /tmp/xy2_wave/continuous_stream.fst
 ```
 
-The script (from the repository root or anywhere in it) compiles all of UVVM with `compile_all.sh nvc` into the output folder (default `/tmp/xy2_wave`), compiles the testbenches, runs the test with `--wave … --include='*'` (all signals, including VVC-internal ones) and keeps the log `nvc/<test case>_Log.txt`. Tried for `continuous_stream` and `status_transfer`: PASS, waveform written. With Questa, `python3 ../script/maintenance_script/test.py -s modelsim -tc xy2_vvc_tb.func.<test case> -g` from `p2l2_vip_xy2/sim` (not run yet).
+The script (from the repository root or anywhere in it) compiles all of UVVM with `compile_all.sh nvc` into the output folder (default `/tmp/xy2_wave`), compiles the testbenches, runs the test with `--wave … --include='*'` (all signals, including VVC-internal ones) and keeps the log `nvc/<test case>_Log.txt`. Tried for `continuous_stream` and `status_transfer`: PASS, waveform written. With Questa, `python3 ../script/maintenance_script/test.py -s modelsim -tc xy2_vvc_tb.func.<test case> -g` from `p2l2_vip_xy2/sim` (not tried).
 
 Signals for the wave window:
 - Lines: `/xy2_vvc_tb/link_a`, `/xy2_vvc_tb/link_b`, `/xy2_vvc_tb/link_c` (records with `sendck`, `sync`, `channel_x`, `channel_y`, `channel_z`, `x_stat`, `y_stat`, `z_stat`).
@@ -528,7 +528,7 @@ Signals for the wave window:
 
 ### 4.7 Open and not verified
 
-- Questa: compile, regression and the `.do` scripts NOT RUN until the very end.
+- Questa: compile, regression and the `.do` scripts ran in Phase 7 – Release-readiness audit (section 8).
 - Implementation audit: done, see section 5 and `xy2_100_vvc_implementation_audit.md`.
 
 ## 5. Implementation audit fixes
@@ -607,7 +607,7 @@ the rst, the index, the VIP source and the check scripts). The checks below were
 | API coverage | `python3 evidence/phase6/api_coverage.py` | PASS, 22 of 22 public subprograms and overloads: object class, name, direction and type of every parameter, optional parameters, return type (`api_coverage.log`) |
 | API-coverage self-check | 8 scratch copies of the rst, one seeded error each (parameter type, direction, class, missing brackets, function parameter type, return type, missing section, `init_xy2_if_signals` return type) | all 8 detected (`seeded_checks.log`) |
 | Example coverage | `python3 evidence/phase6/check_doc_examples.py` | PASS, 22 example blocks (16 `-- Examples:` blocks, 6 literal blocks), 86 of 86 code lines in the doc-examples testbench (`check_doc_examples.log`); a seeded change in each kind of block detected |
-| Doc-examples testbench | `bash evidence/phase6/run_doc_examples.sh <sim>` | NVC PASS, GHDL PASS: compile, run, 0 alerts, scoreboard 2 matches per instance (`doc_examples_nvc.log`, `doc_examples_ghdl.log`); Questa NOT RUN (very end) |
+| Doc-examples testbench | `bash evidence/phase6/run_doc_examples.sh <sim>` | NVC PASS, GHDL PASS: compile, run, 0 alerts, scoreboard 2 matches per instance (`doc_examples_nvc.log`, `doc_examples_ghdl.log`); Questa PASS (section 8) |
 
 The doc-examples testbench `evidence/phase6/xy2_doc_examples_tb.vhd` runs every example in one scenario: a BFM link
 (controller and scan-head process, SENDCK from `clock_generator`) and a VVC link (instances 1 and 2 as in the
@@ -647,5 +647,45 @@ testbenches hashed).
 | VSG | VSG 3.29.0 with `evidence/stage5_4/uvvm_vsg329.yaml`, 7 source and 3 testbench files | 0 violations (`evidence/change_f055/vsg.log`) |
 | Mutations | `bash evidence/change_f055/run_mutations.sh <scratch>` (NVC) | 4 of 4 detected: check removed (`clock_period_check`, `stream_reception`), margin part removed, transmit-status check removed (`clock_period_check`), false timeout alert back (`stream_reception`) (`mutation_summary.txt`) |
 | Documentation | Sphinx, API coverage, example coverage, doc-examples testbench (section 6.2) | PASS: 0 warnings, 22 of 22, 86 of 86, NVC and GHDL PASS |
-| Questa | — | NOT RUN (very end) |
+| Questa | — | see section 8 |
 
+## 8. Release-audit fixes
+
+Fixes of the Phase 7 – Release-readiness audit findings (`xy2_100_vvc_release_audit.md`), user decision 2026-12-10:
+fix all; A-05 in code (D-85, change after approval of Phase 3 – VVC architecture); A-06 and A-10 kept.
+
+### 8.1 Changes
+
+| File | Change | Finding |
+|------|--------|---------|
+| `src/xy2_vvc.vhd` | `p_status` and `p_stream` copy the request signal into a process variable before the BFM call, so the BFM never reads a signal that changes while it waits | A-01 (F-056) |
+| `script/compile_bfm.do` | Compiles `xy2_bfm_pkg.vhd` instead of `spi_bfm_pkg.vhd` | A-02 (F-057) |
+| `src/xy2_bfm_pkg.vhd` | New field `clock_started` in the line-check state: the clock-stop limit is armed only if SENDCK changed before the call or at its first rising edge; declaration comment of the receive procedure | A-05 (D-85) |
+| `src/xy2_bfm_pkg.vhd` | Comment of the frame loop: the deadline also ends a started frame | A-09 |
+| `tb/maintenance_tb/xy2_bfm_tb.vhd` | `setup_hold_check`: changes exactly at setup_time and hold_time (no alert) and 1 ns inside them (alert); `gap_check`: a gap of one bit period (SYNC low for two) raises the alert; `clock_period_check`: SENDCK starts 10 periods after the receive call, no clock alert, the first frame is received | A-03, A-05 |
+| `doc/source/vip_xy2.rst` | Note on when the protocol checks run and how to keep a link checked; clock check before SENDCK starts; parity error and expect/scoreboard; faster clocks and hold_time; TB_ERROR for an invalid GC_XY2_CONFIG; vector width of the word functions; link to the frame boundary; parity rule with replaced type bits | A-04, A-05, A-07, A-08 |
+
+A-01 has no NVC/GHDL test of its own: both simulators copy the parameter, and Questa's `status_commands` is the
+test that fails without the fix (`evidence/phase7/questa_status_commands/`, probe `evidence/phase7/a01_probe.diff`).
+
+### 8.2 Commands and results
+
+Tested state: `evidence/phase7/remediation/tested_state.txt` (HEAD `2d9b179b` + the files of 8.1). Questa ran in a
+copy of the tracked tree in a scratch folder with equal hashes.
+
+| Check | NVC 1.23.1 | GHDL 6.0.0 | Questa 2025.3 |
+|-------|-----------|-----------|---------------|
+| Regression, `test.py` from `sim/` | PASS 31/31 (`regression_nvc.log`) | PASS 31/31 (`regression_ghdl.log`) | PASS 31/31 (`regression_questa.log`) |
+| `.do` scripts (run by `test.py`) | NOT APPLICABLE | NOT APPLICABLE | PASS ("TCL script test completed") |
+| `compile_all` | PASS (doc-examples run) | PASS (doc-examples run) | PASS (`compile_all_questa.log`, 0 errors) |
+| Doc-examples testbench | PASS | PASS | PASS (`doc_examples_*.log`) |
+| Traceability (`evidence/phase7/traceability.py`) | 31 of 31 | 31 of 31 | 31 of 31, no gaps |
+
+| Check | Result |
+|-------|--------|
+| VSG 3.29.0, 7 source and 3 testbench files | 0 violations, all files reached Phase 7 of 7 (`vsg.log`) |
+| Mutations, `bash evidence/phase7/remediation/run_mutations.sh <scratch>` (NVC) | 4 of 4 detected: clock-stop check before SENDCK started (`clock_period_check`), setup limit halved, hold limit halved (`setup_hold_check`), gap threshold doubled (`gap_check`) (`mutation_summary.txt`) |
+| Sphinx `make html BUILDDIR=<scratch>` | PASS, 0 warnings (`sphinx_build.log`); tracked `doc/build/` unchanged |
+| API coverage, example coverage | 22 of 22, 86 of 86 (`api_coverage.log`, `check_doc_examples.log`) |
+
+All logs in `evidence/phase7/remediation/` unless named otherwise.

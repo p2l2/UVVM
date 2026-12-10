@@ -114,4 +114,4 @@ from the free-running stream (`p_sendck`, `p_stream`, about 200), `p_status` (ab
 | Rev | Date | Change | Approved |
 |-----|------|--------|----------|
 | 0.1 | 2026-12-09 | Audit of `43752bdc` by a separate agent, findings verified; score 78 | — |
-| 0.2 | 2026-12-09 | Decisions Q-31…Q-34 applied: 11 internal findings and IA-07, IA-18 applied; IA-11, IA-14, IA-17 not applied, with reasons; score 89 | — (pending) |
+| 0.2 | 2026-12-09 | Decisions Q-31…Q-34 applied: 11 internal findings and IA-07, IA-18 applied; IA-11, IA-14, IA-17 not applied, with reasons; score 89 | User, 2026-12-09 (Stage 5.5 approved) |
