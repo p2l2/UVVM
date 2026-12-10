@@ -1213,6 +1213,16 @@ begin
       fetch_result(XY2_VVCT, C_SCAN_HEAD_A, v_cmd_idx(0), v_result, "option on again");
       check_words(v_result, C_PATH(2), "a repeat frame, returned without a reference");
 
+      log(ID_LOG_HDR, "Link A: an invalid clock configuration raises only TB_ERROR, also with skip_unchanged_frames", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.clock_period := 0 ns;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 1);
+      v_start := now;
+      xy2_scan_head_receive(XY2_VVCT, C_SCAN_HEAD_A, "clock_period 0 ns");
+      await_completion(XY2_VVCT, C_SCAN_HEAD_A, C_AWAIT_TIMEOUT);
+      check_alerts("invalid clock configuration, no timeout alert");
+      check_value(now, v_start, ERROR, "the receive returns at once", C_SCOPE);
+      shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.clock_period := C_CLOCK_PERIOD;
+
       log(ID_LOG_HDR, "Link A: the skipped frames count against the timeout", C_SCOPE);
       shared_xy2_vvc_config(C_SCAN_HEAD_A).bfm_config.timeout := 5 * C_FRAME_TIME;  -- shorter than the position is held
       v_start := now;

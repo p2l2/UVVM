@@ -1218,6 +1218,26 @@ begin
       check_alerts("stopped clock");
       check_value(now - v_start, C_TIMEOUT, ERROR, "Receive still ends at its timeout", C_SCOPE, ID_NEVER);
       barrier("clock stopped");
+      log(ID_LOG_HDR, "TB_ERROR, and nothing received or driven, with clock_period <= 0 ns or clock_period_margin < 0 ns",
+          C_SCOPE);
+      v_config.status_enabled := true;
+      v_start                 := now;
+      v_config.clock_period   := 0 ns;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 3); -- receive, expect, transmit_status
+      receive("clock_period 0 ns");
+      expect(C_FRAME_A, "clock_period 0 ns");
+      transmit_status(C_STATUS_A, "clock_period 0 ns");
+      check_alerts("clock_period 0 ns");
+      v_config.clock_period        := C_CLOCK_PERIOD;
+      v_config.clock_period_margin := -1 ns;
+      increment_expected_alerts_and_stop_limit(TB_ERROR, 3); -- receive, expect, transmit_status
+      receive("clock_period_margin -1 ns");
+      expect(C_FRAME_A, "clock_period_margin -1 ns");
+      transmit_status(C_STATUS_A, "clock_period_margin -1 ns");
+      check_alerts("clock_period_margin -1 ns");
+      check_value(now, v_start, ERROR, "Invalid calls return at once", C_SCOPE, ID_NEVER);
+      check_value(xy2_if.x_stat, 'Z', MATCH_EXACT, ERROR, "Status line X not driven", C_SCOPE, ID_NEVER);
+      check_value(xy2_if.y_stat, 'Z', MATCH_EXACT, ERROR, "Status line Y not driven", C_SCOPE, ID_NEVER);
       barrier("end");
 
     --============================================================================================================================

@@ -405,7 +405,7 @@ begin
       if is_received(v_words) then
         log(config.id_for_bfm, C_PROC_CALL & "=> " & to_string(v_words) & ", " & to_string(v_num_skipped) &
             " repeated frames skipped." & add_msg_delimiter(msg), C_SCOPE, msg_id_panel);
-      elsif terminate_current_cmd.is_active /= '1' then
+      elsif terminate_current_cmd.is_active /= '1' and config.timeout > 0 ns and now >= C_DEADLINE then
         alert(config.timeout_severity, C_PROC_CALL & "=> Failed. Timeout after " & to_string(config.timeout, ns) & ", " &
               to_string(v_num_skipped) & " repeated frames skipped, no other frame received." & add_msg_delimiter(msg),
               C_SCOPE);

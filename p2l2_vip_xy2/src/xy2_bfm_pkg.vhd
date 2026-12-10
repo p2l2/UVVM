@@ -276,6 +276,7 @@ package xy2_bfm_pkg is
   --   SYNC fell before the call);
   -- - a channel bit other than '0'/'1' gives a RAW word with config.word_error_severity; SYNC other than '0'/'1' in a
   --   frame is a framing error. Status bits are returned as sampled, without an alert.
+  -- TB_ERROR, and nothing received, with config.clock_period <= 0 ns or config.clock_period_margin < 0 ns.
   procedure xy2_scan_head_receive(
     variable words          : out   t_xy2_received_axis_words;
     constant msg            : in    string;
@@ -293,7 +294,8 @@ package xy2_bfm_pkg is
   -- axes) or max_receptions frames have been received (0 = any number until the timeout); then an alert with
   -- alert_level naming each differing axis. timeout: C_UNDEFINED_TIME = config.timeout, 0 ns = no timeout; at the
   -- timeout an alert with config.timeout_severity. A parity error is reported by its own alert, not as a mismatch.
-  -- Drives the status of every received frame as xy2_scan_head_receive.
+  -- Drives the status of every received frame as xy2_scan_head_receive. TB_ERROR, and nothing received, with
+  -- config.clock_period <= 0 ns or config.clock_period_margin < 0 ns.
   procedure xy2_scan_head_expect(
     constant words_exp      : in    t_xy2_axis_words;
     constant msg            : in    string;
@@ -317,7 +319,8 @@ package xy2_bfm_pkg is
   -- Returns at the falling edge where the last bit is sampled; the lines keep the last driven bit until the next status
   -- frame. Each wait for a SENDCK edge ends at config.timeout after the call (0 ns: no timeout), then an alert with
   -- config.timeout_severity; terminate_loop = '1' ends the wait for the frame. TB_ERROR, and nothing driven, with
-  -- config.status_enabled = false or a status word other than RAW on an axis in use.
+  -- config.status_enabled = false, config.clock_period <= 0 ns, config.clock_period_margin < 0 ns or a status word
+  -- other than RAW on an axis in use.
   procedure xy2_scan_head_transmit_status(
     constant status         : in    t_xy2_axis_words;
     constant msg            : in    string;
@@ -591,6 +594,23 @@ package body xy2_bfm_pkg is
     return not config.status_enabled or
            status_is_valid(config.default_status, "config.default_status", config.num_axes, proc_call, msg, scope);
   end function default_status_is_valid;
+
+  -- clock_period and clock_period_margin, which the scan-head procedures use to find a frame and to check the timing
+  impure function clock_config_is_valid(
+    constant config    : t_xy2_bfm_config;
+    constant proc_call : string;
+    constant msg       : string;
+    constant scope     : string
+  ) return boolean is
+  begin
+    if config.clock_period <= 0 ns or config.clock_period_margin < 0 ns then
+      tb_error(proc_call & "=> config.clock_period must be > 0 ns and config.clock_period_margin >= 0 ns, are " &
+               to_string(config.clock_period, ns) & " and " & to_string(config.clock_period_margin, ns) &
+               "; call ignored." & add_msg_delimiter(msg), scope);
+      return false;
+    end if;
+    return true;
+  end function clock_config_is_valid;
 
   -- The status bit the scan head drives at sample number sample of a frame: bit 19 first, '0' after bit 0
   function status_bit(
@@ -1304,7 +1324,8 @@ package body xy2_bfm_pkg is
     variable v_outcome   : t_receive_outcome;
   begin
     words := (others => C_XY2_NO_RECEIVED_WORD);
-    if not default_status_is_valid(config, C_PROC_CALL, msg, scope) then
+    if not clock_config_is_valid(config, C_PROC_CALL, msg, scope) or
+       not default_status_is_valid(config, C_PROC_CALL, msg, scope) then
       return;
     end if;
     log(config.id_for_bfm_wait, C_PROC_CALL & " waiting for a frame." & add_msg_delimiter(msg), scope, msg_id_panel);
@@ -1347,7 +1368,8 @@ package body xy2_bfm_pkg is
       tb_error(C_PROC_CALL & "=> max_receptions = 0 and no timeout: the expect could wait forever." & add_msg_delimiter(msg), scope);
       return;
     end if;
-    if not words_are_valid(words_exp, config.num_axes, C_PROC_CALL, msg, scope) or
+    if not clock_config_is_valid(config, C_PROC_CALL, msg, scope) or
+       not words_are_valid(words_exp, config.num_axes, C_PROC_CALL, msg, scope) or
        not default_status_is_valid(config, C_PROC_CALL, msg, scope) then
       return;
     end if;
@@ -1397,7 +1419,8 @@ package body xy2_bfm_pkg is
     if not config.status_enabled then
       tb_error(C_PROC_CALL & "=> config.status_enabled is false; no status sent." & add_msg_delimiter(msg), scope);
       return;
-    elsif not status_is_valid(status, "status", config.num_axes, C_PROC_CALL, msg, scope) then
+    elsif not clock_config_is_valid(config, C_PROC_CALL, msg, scope) or
+          not status_is_valid(status, "status", config.num_axes, C_PROC_CALL, msg, scope) then
       return;
     end if;
     if not at_frame_start(xy2_if, config) then
